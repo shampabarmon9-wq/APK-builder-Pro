@@ -229,7 +229,7 @@ fun StudioBottomBar(
         NavigationBar(
             containerColor = MaterialTheme.colorScheme.surface,
             tonalElevation = 0.dp,
-            windowInsets = WindowInsets.navigationBars
+            windowInsets = WindowInsets(0, 0, 0, 0)
         ) {
             StudioTab.entries.forEach { tab ->
                 val selected = tab == currentTab

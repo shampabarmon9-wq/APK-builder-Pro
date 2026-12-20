@@ -4,9 +4,10 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -14,30 +15,48 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import com.example.ads.UnityAdsManager
+import com.example.ads.UnityBannerAdBar
 import com.example.data.BuildEngineMode
 import com.example.ui.screens.*
 import com.example.ui.theme.APKBuilderProTheme
 import com.example.viewmodel.BuilderViewModel
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        UnityAdsManager.initialize(this)
         setContent {
             val viewModel: BuilderViewModel = viewModel()
             val settings by viewModel.settings.collectAsStateWithLifecycle()
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
             val snackbarHostState = remember { SnackbarHostState() }
+            val lifecycleOwner = LocalLifecycleOwner.current
 
             LaunchedEffect(uiState.snackbarMessage) {
                 val msg = uiState.snackbarMessage ?: return@LaunchedEffect
                 snackbarHostState.showSnackbar(msg)
                 viewModel.clearSnackbar()
+            }
+
+            // Show Unity Interstitial Ads periodically while the app is active in foreground
+            LaunchedEffect(Unit) {
+                delay(45_000L)
+                while (true) {
+                    if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                        UnityAdsManager.showInterstitialIfReady(this@MainActivity)
+                    }
+                    delay(90_000L)
+                }
             }
 
             APKBuilderProTheme(darkTheme = settings.isDarkMode) {
@@ -49,12 +68,16 @@ class MainActivity : ComponentActivity() {
                         launchSingleTop = true
                         restoreState = true
                     }
+                    UnityAdsManager.showInterstitialIfReady(this@MainActivity)
                 }
 
-                Box(modifier = Modifier.fillMaxSize()) {
+                Column(modifier = Modifier.fillMaxSize()) {
                     Scaffold(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
                         snackbarHost = { SnackbarHost(snackbarHostState) },
-                        containerColor = androidx.compose.material3.MaterialTheme.colorScheme.background
+                        containerColor = MaterialTheme.colorScheme.background
                     ) { _ ->
                         NavHost(
                             navController = navController,
@@ -75,6 +98,7 @@ class MainActivity : ComponentActivity() {
                                         ) {
                                             navController.navigate(BuildRoute)
                                             viewModel.startBuild {
+                                                UnityAdsManager.showInterstitialIfReady(this@MainActivity)
                                                 navController.navigate(SuccessRoute) {
                                                     popUpTo(HomeRoute)
                                                 }
@@ -132,6 +156,7 @@ class MainActivity : ComponentActivity() {
                                     onBuildAndroidApp = {
                                         navController.navigate(BuildRoute)
                                         viewModel.startBuild {
+                                            UnityAdsManager.showInterstitialIfReady(this@MainActivity)
                                             navController.navigate(SuccessRoute) {
                                                 popUpTo(HomeRoute)
                                             }
@@ -149,6 +174,7 @@ class MainActivity : ComponentActivity() {
                                     onSwitchToExportBundle = {
                                         viewModel.selectEngineMode(BuildEngineMode.EXPORT_BUNDLE)
                                         viewModel.startBuild {
+                                            UnityAdsManager.showInterstitialIfReady(this@MainActivity)
                                             navController.navigate(SuccessRoute) {
                                                 popUpTo(HomeRoute)
                                             }
@@ -156,6 +182,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onRetryBuild = {
                                         viewModel.startBuild {
+                                            UnityAdsManager.showInterstitialIfReady(this@MainActivity)
                                             navController.navigate(SuccessRoute) {
                                                 popUpTo(HomeRoute)
                                             }
@@ -168,6 +195,7 @@ class MainActivity : ComponentActivity() {
                                 SuccessScreen(
                                     uiState = uiState,
                                     onNavigateHome = {
+                                        UnityAdsManager.showInterstitialIfReady(this@MainActivity)
                                         navController.navigate(HomeRoute) {
                                             popUpTo(0)
                                         }
@@ -205,6 +233,9 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+
+                    // Persistent Unity Banner Ad (BP_Banner_Android) anchored at the very bottom of every screen
+                    UnityBannerAdBar()
                 }
             }
         }
