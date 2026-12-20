@@ -108,6 +108,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     },
                                     onOpenWebPreview = { navController.navigate(WebPreviewRoute) },
+                                    onSelectEngineMode = { viewModel.selectEngineMode(it) },
                                     onOpenGitHub = { navigateTop(GitHubRoute) },
                                     onOpenExplorer = { navigateTop(ExplorerRoute) },
                                     onOpenLogs = { navigateTop(LogsRoute) },
@@ -171,6 +172,7 @@ class MainActivity : ComponentActivity() {
                                     uiState = uiState,
                                     onNavigateBack = { navController.popBackStack() },
                                     onOpenSettings = { navController.navigate(SettingsRoute) },
+                                    onOpenGitHub = { navigateTop(GitHubRoute) },
                                     onSwitchToExportBundle = {
                                         viewModel.selectEngineMode(BuildEngineMode.EXPORT_BUNDLE)
                                         viewModel.startBuild {

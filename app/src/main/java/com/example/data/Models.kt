@@ -12,9 +12,9 @@ enum class ProjectSourceType(val label: String) {
 }
 
 enum class BuildEngineMode(val label: String, val subtitle: String) {
-    CUSTOM_SERVER("Cloud Build Server", "Upload & compile via your Gradle API server"),
-    GITHUB_ACTIONS("GitHub Actions Cloud", "Trigger workflow & download signed APK artifact"),
-    EXPORT_BUNDLE("Export Android Project", "Generate Gradle project + workflow ZIP for real build")
+    GITHUB_ACTIONS("Cloud APK Builder (GitHub)", "Compiles HTML, ZIP & repos into real signed APK (1–2 min)"),
+    CUSTOM_SERVER("Custom Build Server", "Upload & compile via your own Gradle API server"),
+    EXPORT_BUNDLE("Export Source ZIP (Manual)", "Save Gradle project ZIP without compiling an APK")
 }
 
 enum class BuildStatus {

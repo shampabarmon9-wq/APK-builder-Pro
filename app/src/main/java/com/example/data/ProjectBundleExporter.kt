@@ -126,6 +126,161 @@ object ProjectBundleExporter {
         }
     }
 
+    suspend fun buildProjectFilesMap(
+        context: Context,
+        project: InspectedProject,
+        config: ProjectConfig,
+        extraWebFiles: Map<String, ByteArray>? = null,
+        onLog: (String) -> Unit
+    ): Map<String, ByteArray> = withContext(Dispatchers.IO) {
+        val files = LinkedHashMap<String, ByteArray>()
+        val pkg = config.packageName.trim().ifBlank { "com.appstudio.webapp" }
+        val appName = config.appName.trim().ifBlank { "My Web App" }
+        val versionName = config.versionName.trim().ifBlank { "1.0.0" }
+        val versionCode = config.versionCode.trim().toIntOrNull() ?: 1
+
+        // Case 1: Native Android Gradle ZIP — extract all real source files & inject build workflow
+        if (project.sourceType == ProjectSourceType.ZIP_ANDROID && project.sourceUri != null && !config.isWebViewWrap) {
+            onLog("> Unpacking Android Gradle project from ${project.sourceName}...")
+            val rawMap = LinkedHashMap<String, ByteArray>()
+            context.contentResolver.openInputStream(project.sourceUri)?.use { input ->
+                java.util.zip.ZipInputStream(input.buffered()).use { zis ->
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        val path = entry.name.replace('\\', '/').trimStart('/')
+                        if (!entry.isDirectory && path.isNotEmpty() && !path.contains("..") &&
+                            !path.startsWith("__MACOSX/") && !path.contains("/build/") &&
+                            !path.startsWith("build/") && !path.startsWith(".gradle/")
+                        ) {
+                            val bytes = zis.readBytes()
+                            rawMap[path] = bytes
+                        }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
+                    }
+                }
+            }
+
+            // Strip common single top-level wrapper folder (e.g. "MyApp-main/")
+            val topDirs = rawMap.keys.mapNotNull {
+                val idx = it.indexOf('/')
+                if (idx > 0) it.substring(0, idx + 1) else null
+            }.toSet()
+            val stripPrefix = if (topDirs.size == 1 && rawMap.keys.all { it.startsWith(topDirs.first()) }) {
+                topDirs.first()
+            } else ""
+
+            rawMap.forEach { (k, v) ->
+                val rel = if (stripPrefix.isNotEmpty()) k.removePrefix(stripPrefix) else k
+                files[rel] = v
+            }
+            onLog("> Prepared ${files.size} project file(s) from Android ZIP")
+
+            // If user picked a custom logo, replace launcher PNGs
+            val customLogoPng = if (config.customLogoUri != null) prepareLogoPngBytes(context, config) else null
+            if (customLogoPng != null) {
+                addLauncherMipmaps(files, customLogoPng)
+                onLog("> Applied custom App Logo into launcher mipmap folders")
+            }
+
+            // Always ensure bulletproof GitHub Actions workflow exists
+            files[".github/workflows/build-apk.yml"] = ANDROID_PROJECT_GITHUB_WORKFLOW.toByteArray(Charsets.UTF_8)
+            onLog("> Injected automatic Debug APK GitHub Actions workflow")
+            return@withContext files
+        }
+
+        // Case 2: HTML / Web ZIP / Web GitHub Repo — wrap into complete real Android WebView Gradle project
+        val pkgPath = pkg.replace('.', '/')
+        fun addText(path: String, content: String) {
+            files[path] = content.toByteArray(Charsets.UTF_8)
+        }
+
+        addText("settings.gradle.kts", buildSettingsGradle(appName))
+        addText("build.gradle.kts", buildRootGradle())
+        addText("gradle.properties", "org.gradle.jvmargs=-Xmx2048m\nandroid.useAndroidX=true\n")
+        addText("app/build.gradle.kts", buildAppGradle(pkg, versionCode, versionName))
+        addText("app/src/main/AndroidManifest.xml", buildManifestXml(config.fullScreen))
+        addText("app/src/main/res/values/strings.xml", "<resources>\n    <string name=\"app_name\">${escapeXml(appName)}</string>\n</resources>\n")
+        addText("app/src/main/res/values/themes.xml", "<resources>\n    <style name=\"Theme.WebApp\" parent=\"android:Theme.Material.Light.NoActionBar\" />\n</resources>\n")
+        addText("app/src/main/java/$pkgPath/MainActivity.kt", buildWebViewMainActivity(pkg, config))
+        addText(".github/workflows/build-apk.yml", GITHUB_ACTIONS_WORKFLOW)
+        addText("README.md", buildReadme(appName, pkg, versionName))
+
+        // Always embed valid PNG launcher icons (custom/extracted logo, OR crisp generated initial icon)
+        val logoPng = prepareLogoPngBytes(context, config) ?: generateFallbackLogoPng(appName)
+        addLauncherMipmaps(files, logoPng)
+        onLog(if (config.activeLogoModel != null) "> Embedded custom/extracted App Logo" else "> Generated default App Logo icon")
+
+        // Pack actual web assets into app/src/main/assets/www/
+        if (!extraWebFiles.isNullOrEmpty()) {
+            extraWebFiles.forEach { (rel, bytes) ->
+                files["app/src/main/assets/www/${rel.trimStart('/')}"] = bytes
+            }
+            onLog("> Bundled ${extraWebFiles.size} web file(s) from repository into assets/www/")
+        } else {
+            val previewDir = project.previewDirPath?.let { File(it) }
+            if (previewDir != null && previewDir.exists()) {
+                var addedCount = 0
+                previewDir.walkTopDown().filter { it.isFile }.forEach { f ->
+                    val rel = f.relativeTo(previewDir).path.replace('\\', '/')
+                    files["app/src/main/assets/www/$rel"] = f.readBytes()
+                    addedCount++
+                }
+                onLog("> Bundled $addedCount HTML/CSS/JS asset file(s) into assets/www/")
+            } else {
+                addText(
+                    "app/src/main/assets/www/index.html",
+                    "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>${escapeXml(appName)}</title></head><body style='font-family:sans-serif;text-align:center;padding:48px'><h1>${escapeXml(appName)}</h1><p>Built with APK Builder Pro</p></body></html>"
+                )
+            }
+        }
+        files
+    }
+
+    private fun addLauncherMipmaps(files: MutableMap<String, ByteArray>, logoPng: ByteArray) {
+        val bmp = BitmapFactory.decodeByteArray(logoPng, 0, logoPng.size) ?: return
+        val densities = listOf(
+            "mdpi" to 48,
+            "hdpi" to 72,
+            "xhdpi" to 96,
+            "xxhdpi" to 144,
+            "xxxhdpi" to 192
+        )
+        for ((dir, px) in densities) {
+            val scaled = Bitmap.createScaledBitmap(bmp, px, px, true)
+            val baos = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.PNG, 100, baos)
+            val pngBytes = baos.toByteArray()
+            files["app/src/main/res/mipmap-$dir/ic_launcher.png"] = pngBytes
+            files["app/src/main/res/mipmap-$dir/ic_launcher_round.png"] = pngBytes
+        }
+    }
+
+    private fun generateFallbackLogoPng(appName: String): ByteArray {
+        val size = 512
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        paint.shader = android.graphics.LinearGradient(
+            0f, 0f, size.toFloat(), size.toFloat(),
+            android.graphics.Color.parseColor("#10B981"),
+            android.graphics.Color.parseColor("#6366F1"),
+            android.graphics.Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(0f, 0f, size.toFloat(), size.toFloat(), 112f, 112f, paint)
+        paint.shader = null
+        paint.color = android.graphics.Color.WHITE
+        paint.textAlign = android.graphics.Paint.Align.CENTER
+        paint.textSize = 240f
+        paint.isFakeBoldText = true
+        val letter = appName.trim().firstOrNull()?.uppercase() ?: "A"
+        val yPos = size / 2f - (paint.descent() + paint.ascent()) / 2f
+        canvas.drawText(letter, size / 2f, yPos, paint)
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+        return out.toByteArray()
+    }
+
     suspend fun exportAndroidStudioBundle(
         context: Context,
         project: InspectedProject,
@@ -134,97 +289,23 @@ object ProjectBundleExporter {
         onProgress: (Float, String) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         try {
-            val pkg = config.packageName.trim().ifBlank { "com.appstudio.webapp" }
-            val appName = config.appName.trim().ifBlank { "My Web App" }
-            val versionName = config.versionName.trim().ifBlank { "1.0.0" }
-            val versionCode = config.versionCode.trim().toIntOrNull() ?: 1
+            val appName = config.appName.trim().ifBlank { "My_App" }
             val safeFileBase = appName.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "android_project" }
-            val pkgPath = pkg.replace('.', '/')
+            onProgress(0.20f, "Generating Gradle project files...")
+            val files = buildProjectFilesMap(context, project, config, onLog = onLog)
 
-            onProgress(0.15f, "Generating Gradle project structure...")
-            onLog("> Package: $pkg | Version: $versionName ($versionCode)")
-
+            onProgress(0.70f, "Compressing project bundle...")
             val bundlesDir = File(context.cacheDir, "bundles").apply { mkdirs() }
             val outZip = File(bundlesDir, "${safeFileBase}-AndroidStudio.zip")
-
             ZipOutputStream(FileOutputStream(outZip).buffered()).use { zos ->
-                fun addText(path: String, content: String) {
-                    zos.putNextEntry(ZipEntry(path))
-                    zos.write(content.toByteArray(Charsets.UTF_8))
-                    zos.closeEntry()
-                }
-
-                fun addBytes(path: String, bytes: ByteArray) {
+                files.forEach { (path, bytes) ->
                     zos.putNextEntry(ZipEntry(path))
                     zos.write(bytes)
                     zos.closeEntry()
                 }
-
-                addText("settings.gradle.kts", buildSettingsGradle(appName))
-                addText("build.gradle.kts", buildRootGradle())
-                addText("gradle.properties", "org.gradle.jvmargs=-Xmx2048m\nandroid.useAndroidX=true\n")
-                addText("app/build.gradle.kts", buildAppGradle(pkg, versionCode, versionName))
-                addText("app/src/main/AndroidManifest.xml", buildManifestXml(config.fullScreen))
-                addText("app/src/main/res/values/strings.xml", "<resources>\n    <string name=\"app_name\">${escapeXml(appName)}</string>\n</resources>\n")
-                addText("app/src/main/res/values/themes.xml", "<resources>\n    <style name=\"Theme.WebApp\" parent=\"android:Theme.Material.Light.NoActionBar\" />\n</resources>\n")
-                addText(
-                    "app/src/main/java/$pkgPath/MainActivity.kt",
-                    buildWebViewMainActivity(pkg, config)
-                )
-
-                onProgress(0.45f, "Bundling GitHub Actions APK builder workflow...")
-                onLog("> Adding .github/workflows/build-apk.yml for 1-click cloud APK builds")
-                addText(".github/workflows/build-apk.yml", GITHUB_ACTIONS_WORKFLOW)
-
-                addText(
-                    "README.md",
-                    buildReadme(appName, pkg, versionName)
-                )
-
-                // Bundle custom/extracted app logo into launcher mipmap folders
-                onProgress(0.62f, "Resizing app logo into launcher densities...")
-                val logoPng = prepareLogoPngBytes(context, config)
-                if (logoPng != null) {
-                    onLog("> Custom app logo embedded into mipmap folders")
-                    val bmp = BitmapFactory.decodeByteArray(logoPng, 0, logoPng.size)
-                    if (bmp != null) {
-                        val densities = listOf(
-                            "mdpi" to 48,
-                            "hdpi" to 72,
-                            "xhdpi" to 96,
-                            "xxhdpi" to 144,
-                            "xxxhdpi" to 192
-                        )
-                        for ((dir, px) in densities) {
-                            val scaled = Bitmap.createScaledBitmap(bmp, px, px, true)
-                            val baos = ByteArrayOutputStream()
-                            scaled.compress(Bitmap.CompressFormat.PNG, 100, baos)
-                            addBytes("app/src/main/res/mipmap-$dir/ic_launcher.png", baos.toByteArray())
-                            addBytes("app/src/main/res/mipmap-$dir/ic_launcher_round.png", baos.toByteArray())
-                        }
-                    }
-                }
-
-                // Bundle actual web preview files into assets/www/
-                onProgress(0.80f, "Packing HTML/CSS/JS web assets...")
-                val previewDir = project.previewDirPath?.let { File(it) }
-                if (previewDir != null && previewDir.exists()) {
-                    var addedCount = 0
-                    previewDir.walkTopDown().filter { it.isFile }.forEach { f ->
-                        val rel = f.relativeTo(previewDir).path.replace('\\', '/')
-                        addBytes("app/src/main/assets/www/$rel", f.readBytes())
-                        addedCount++
-                    }
-                    onLog("> Bundled $addedCount web asset file(s) into app/src/main/assets/www/")
-                } else {
-                    addText(
-                        "app/src/main/assets/www/index.html",
-                        "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>${escapeXml(appName)}</title></head><body style='font-family:sans-serif;text-align:center;padding:48px'><h1>${escapeXml(appName)}</h1><p>Replace this file with your HTML/CSS/JS assets.</p></body></html>"
-                    )
-                }
             }
 
-            onProgress(1f, "Android project bundle ready!")
+            onProgress(1f, "Source project ZIP ready!")
             onLog("> Generated ${outZip.name} (${ApkShareHelper.formatFileSize(outZip.length())})")
             Result.success(outZip)
         } catch (e: Exception) {
@@ -501,6 +582,79 @@ jobs:
         with:
           name: app-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
+          if-no-files-found: error
+""".trimIndent()
+
+    val ANDROID_PROJECT_GITHUB_WORKFLOW = """
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build & Verify Debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Configure Pre-installed Android SDK
+        run: |
+          SDK_DIR="${'$'}{ANDROID_HOME:-${'$'}{ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${'$'}SDK_DIR" >> "${'$'}GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${'$'}SDK_DIR" >> "${'$'}GITHUB_ENV"
+          mkdir -p "${'$'}SDK_DIR/licenses"
+          printf '\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n' > "${'$'}SDK_DIR/licenses/android-sdk-license"
+          printf '\n84831b9409646a918e30573bab4c9c91346d8abd\n' > "${'$'}SDK_DIR/licenses/android-sdk-preview-license"
+          "${'$'}SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --sdk_root="${'$'}SDK_DIR" "platform-tools" "platforms;android-36.1" "build-tools;36.0.0" || \
+            "${'$'}SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --sdk_root="${'$'}SDK_DIR" "platform-tools" "platforms;android-35" "build-tools;35.0.0" || true
+
+      - name: Restore or generate debug.keystore
+        run: |
+          if [ -s debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore 2>/dev/null || tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
+          fi
+          if [ ! -s debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Signed Debug APK
+        run: |
+          if [ -f gradlew ]; then
+            chmod +x gradlew
+            ./gradlew :app:assembleDebug --stacktrace --no-daemon
+          else
+            gradle :app:assembleDebug --stacktrace --no-daemon
+          fi
+
+      - name: Verify APK Signature
+        run: |
+          APK_PATH=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
+          BUILD_TOOLS_DIR=$(ls -d "${'$'}ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
+          "${'$'}BUILD_TOOLS_DIR/apksigner" verify --verbose "${'$'}APK_PATH"
+          cp "${'$'}APK_PATH" "app-debug.apk"
+
+      - name: Upload Installable APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: app-debug.apk
           retention-days: 30
           if-no-files-found: error
 """.trimIndent()

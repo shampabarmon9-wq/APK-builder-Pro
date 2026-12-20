@@ -26,7 +26,7 @@ data class BuilderUiState(
     val isLoadingGitHub: Boolean = false,
     val gitHubError: String? = null,
     val gitHubRepoQuery: String = "",
-    val selectedEngineMode: BuildEngineMode = BuildEngineMode.EXPORT_BUNDLE,
+    val selectedEngineMode: BuildEngineMode = BuildEngineMode.GITHUB_ACTIONS,
     val buildStatus: BuildStatus = BuildStatus.IDLE,
     val buildProgress: Float = 0f,
     val buildStatusText: String = "Ready",
@@ -94,7 +94,7 @@ class BuilderViewModel(application: Application) : AndroidViewModel(application)
                 )
                 val preferredEngine = when {
                     settings.value.buildServerUrl.isNotBlank() -> BuildEngineMode.CUSTOM_SERVER
-                    else -> BuildEngineMode.EXPORT_BUNDLE
+                    else -> BuildEngineMode.GITHUB_ACTIONS
                 }
                 val summaryMsg = buildString {
                     append("Loaded ${inspected.sourceName}")
@@ -368,39 +368,92 @@ class BuilderViewModel(application: Application) : AndroidViewModel(application)
                 }
 
                 BuildEngineMode.GITHUB_ACTIONS -> {
-                    val repo = project.linkedRepo
-                    if (repo == null) {
-                        pushLog("> ERROR: Select a repository from the GitHub tab to trigger GitHub Actions builds.")
-                        updateProg(1f, "GitHub repository required")
-                        finishBuild(project, config, mode, BuildStatus.FAILED, "No GitHub repo linked", logs)
+                    val token = currentSettings.githubToken
+                    if (token.isBlank()) {
+                        pushLog("> ERROR: GitHub Personal Access Token required to compile real APKs in the cloud.")
+                        pushLog("> 1. Open GitHub tab and paste a GitHub Classic Token with 'repo' + 'workflow' scopes.")
+                        pushLog("> 2. Tap Convert to APK again — your HTML, ZIP, or repo will compile into a real signed .apk (1–2 min).")
+                        updateProg(1f, "GitHub Token required to build APK")
+                        finishBuild(project, config, mode, BuildStatus.FAILED, "GitHub Token needed", logs)
                         return@launch
                     }
-                    val res = GitHubService.triggerGitHubActionsBuild(
-                        context = app,
-                        repo = repo,
-                        token = currentSettings.githubToken,
-                        onLog = ::pushLog,
-                        onProgress = ::updateProg
-                    )
+
+                    val repo = project.linkedRepo
+                    val res = if (repo != null) {
+                        val isWebRepo = project.hasIndexHtml && !project.hasAndroidManifest && !project.hasGradleBuild
+                        if (isWebRepo) {
+                            pushLog("> Detected HTML/Web GitHub repo — fetching web assets & wrapping into Android APK...")
+                            updateProg(0.08f, "Fetching web files from ${repo.name}...")
+                            val webFiles = GitHubService.fetchRepoWebFiles(repo, token)
+                            if (webFiles.isEmpty()) {
+                                Result.failure(Exception("Could not read HTML/web files from ${repo.fullName}."))
+                            } else {
+                                val filesMap = ProjectBundleExporter.buildProjectFilesMap(
+                                    context = app,
+                                    project = project,
+                                    config = config,
+                                    extraWebFiles = webFiles,
+                                    onLog = ::pushLog
+                                )
+                                GitHubService.buildLocalProjectViaGitHubActions(
+                                    context = app,
+                                    files = filesMap,
+                                    appName = config.appName.ifBlank { repo.name },
+                                    token = token,
+                                    onLog = ::pushLog,
+                                    onProgress = ::updateProg
+                                )
+                            }
+                        } else {
+                            GitHubService.triggerGitHubActionsBuild(
+                                context = app,
+                                repo = repo,
+                                token = token,
+                                workflowYamlToInject = ProjectBundleExporter.ANDROID_PROJECT_GITHUB_WORKFLOW,
+                                onLog = ::pushLog,
+                                onProgress = ::updateProg
+                            )
+                        }
+                    } else {
+                        // Local HTML file, Web ZIP, or Android ZIP -> compile via real GitHub Actions Cloud!
+                        pushLog("> Packaging ${project.sourceType.label} for real cloud APK compilation...")
+                        updateProg(0.06f, "Preparing Android project files...")
+                        val filesMap = ProjectBundleExporter.buildProjectFilesMap(
+                            context = app,
+                            project = project,
+                            config = config,
+                            onLog = ::pushLog
+                        )
+                        GitHubService.buildLocalProjectViaGitHubActions(
+                            context = app,
+                            files = filesMap,
+                            appName = config.appName.ifBlank { project.sourceName.substringBeforeLast('.') },
+                            token = token,
+                            onLog = ::pushLog,
+                            onProgress = ::updateProg
+                        )
+                    }
+
                     res.onSuccess { apkFile ->
                         val verification = ApkShareHelper.verifyApkFile(app, apkFile)
+                        val safeAppName = config.appName.ifBlank { apkFile.nameWithoutExtension }
                         val artifact = BuildArtifact(
                             filePath = apkFile.absolutePath,
                             fileName = apkFile.name,
                             isApk = true,
-                            appName = config.appName.ifBlank { repo.name },
+                            appName = safeAppName,
                             packageName = verification.parsedPackageName ?: config.packageName,
                             versionName = verification.parsedVersionName ?: config.versionName,
                             engineMode = mode,
                             verification = verification
                         )
                         _uiState.update { it.copy(latestArtifact = artifact) }
-                        finishBuild(project, config, mode, BuildStatus.SUCCESS, "Signed APK downloaded", logs)
+                        finishBuild(project, config, mode, BuildStatus.SUCCESS, "Real signed APK ready", logs)
                         onCompleteNavigateSuccess()
                     }.onFailure { err ->
                         pushLog("> ERROR: ${err.localizedMessage}")
-                        updateProg(1f, "GitHub Actions build stopped")
-                        finishBuild(project, config, mode, BuildStatus.FAILED, err.localizedMessage ?: "Workflow error", logs)
+                        updateProg(1f, "Cloud APK build stopped")
+                        finishBuild(project, config, mode, BuildStatus.FAILED, err.localizedMessage ?: "Cloud build error", logs)
                     }
                 }
 

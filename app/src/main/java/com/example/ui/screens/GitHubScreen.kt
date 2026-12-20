@@ -188,7 +188,7 @@ fun GitHubScreen(
                                 }
                             },
                             supportingText = {
-                                Text("Username alone loads all public repos. Add a token with 'repo' + 'workflow' scopes to trigger cloud APK builds.")
+                                Text("GitHub → Settings → Developer settings → Tokens (classic) with 'repo' & 'workflow' scopes to build real signed APKs.")
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -263,7 +263,59 @@ fun GitHubScreen(
                             StatusPill("${user.followers} Followers", MaterialTheme.colorScheme.secondary)
                             if (settings.githubToken.isNotBlank()) {
                                 StatusPill("Token Active", MaterialTheme.colorScheme.primary)
+                            } else {
+                                StatusPill("Token Needed", MaterialTheme.colorScheme.tertiary)
                             }
+                        }
+                    }
+                }
+
+                // Inline Token Prompt when connected by username only (needed for real Cloud APK builds)
+                if (settings.githubToken.isBlank()) {
+                    item {
+                        StudioCard(
+                            borderColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.65f),
+                            containerColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.08f)
+                        ) {
+                            Text(
+                                text = "Add Token to Build Real APKs",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.tertiary
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "GitHub → Settings → Developer settings → Personal access tokens → Tokens (classic) → tick 'repo' and 'workflow'.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            OutlinedTextField(
+                                value = tokenInput,
+                                onValueChange = { tokenInput = it },
+                                label = { Text("GitHub Classic Token (ghp_...)") },
+                                singleLine = true,
+                                visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(onClick = { showToken = !showToken }) {
+                                        Icon(
+                                            imageVector = if (showToken) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                            contentDescription = "Toggle token visibility"
+                                        )
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("github_inline_token_input")
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            GradientPrimaryButton(
+                                text = if (uiState.isLoadingGitHub) "Saving..." else "Save Token & Enable APK Builds",
+                                icon = Icons.Filled.Build,
+                                onClick = { onConnect(uiState.githubUser.login, tokenInput) },
+                                enabled = !uiState.isLoadingGitHub && tokenInput.isNotBlank(),
+                                modifier = Modifier.fillMaxWidth(),
+                                testTag = "github_save_inline_token_button"
+                            )
                         }
                     }
                 }

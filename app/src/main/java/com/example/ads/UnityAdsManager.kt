@@ -23,21 +23,25 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.BuildConfig
 import com.unity3d.ads.IUnityAdsInitializationListener
 import com.unity3d.ads.IUnityAdsLoadListener
 import com.unity3d.ads.IUnityAdsShowListener
 import com.unity3d.ads.UnityAds
 import com.unity3d.ads.UnityAdsShowOptions
+import com.unity3d.services.banners.BannerErrorCode
 import com.unity3d.services.banners.BannerErrorInfo
 import com.unity3d.services.banners.BannerView
 import com.unity3d.services.banners.UnityBannerSize
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.min
 
 object UnityAdsManager {
 
@@ -48,9 +52,14 @@ object UnityAdsManager {
     const val BANNER_PLACEMENT_ID = "BP_Banner_Android"
     const val INTERSTITIAL_PLACEMENT_ID = "BP_Interstitial_Android"
 
-    private const val TEST_MODE = false
+    // Automatically use Unity test ads in debug builds (prevents NO_FILL on emulators/dev devices)
+    // and live ads in release builds.
+    private val TEST_MODE: Boolean = BuildConfig.DEBUG
+
     private const val INTERSTITIAL_COOLDOWN_MS = 75_000L // 75s between interstitial impressions
-    private const val RETRY_DELAY_MS = 15_000L
+    private const val INITIAL_RETRY_DELAY_MS = 30_000L
+    private const val MAX_RETRY_DELAY_MS = 300_000L // 5 min cap
+    private const val MAX_LOAD_RETRIES = 4
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -59,6 +68,9 @@ object UnityAdsManager {
 
     @Volatile
     private var isInitializing = false
+
+    @Volatile
+    private var initRetryCount = 0
 
     @Volatile
     private var isInterstitialLoaded = false
@@ -70,7 +82,15 @@ object UnityAdsManager {
     private var isInterstitialShowing = false
 
     @Volatile
+    private var interstitialRetryCount = 0
+
+    @Volatile
     private var lastInterstitialShownAt = 0L
+
+    private fun backoffDelayMs(attempt: Int): Long {
+        val multiplier = 1L shl min(attempt, 4)
+        return min(INITIAL_RETRY_DELAY_MS * multiplier, MAX_RETRY_DELAY_MS)
+    }
 
     fun initialize(context: Context) {
         if (_isInitialized.value || isInitializing) return
@@ -88,8 +108,9 @@ object UnityAdsManager {
             TEST_MODE,
             object : IUnityAdsInitializationListener {
                 override fun onInitializationComplete() {
-                    Log.d(TAG, "Unity Ads initialized (Game ID: $GAME_ID)")
+                    Log.d(TAG, "Unity Ads initialized (Game ID: $GAME_ID, testMode=$TEST_MODE)")
                     isInitializing = false
+                    initRetryCount = 0
                     _isInitialized.value = true
                     preloadInterstitial()
                 }
@@ -100,7 +121,10 @@ object UnityAdsManager {
                 ) {
                     Log.w(TAG, "Unity Ads init failed: $error — $message")
                     isInitializing = false
-                    mainHandler.postDelayed({ initialize(appContext) }, RETRY_DELAY_MS)
+                    if (initRetryCount < MAX_LOAD_RETRIES) {
+                        val delay = backoffDelayMs(initRetryCount++)
+                        mainHandler.postDelayed({ initialize(appContext) }, delay)
+                    }
                 }
             }
         )
@@ -116,6 +140,7 @@ object UnityAdsManager {
                     Log.d(TAG, "Interstitial loaded: $placementId")
                     isInterstitialLoading = false
                     isInterstitialLoaded = true
+                    interstitialRetryCount = 0
                 }
 
                 override fun onUnityAdsFailedToLoad(
@@ -123,10 +148,17 @@ object UnityAdsManager {
                     error: UnityAds.UnityAdsLoadError?,
                     message: String?
                 ) {
-                    Log.w(TAG, "Interstitial load failed: $error — $message")
                     isInterstitialLoading = false
                     isInterstitialLoaded = false
-                    mainHandler.postDelayed({ preloadInterstitial() }, RETRY_DELAY_MS)
+                    if (error == UnityAds.UnityAdsLoadError.NO_FILL) {
+                        Log.i(TAG, "Interstitial has no ad fill currently ($placementId)")
+                    } else {
+                        Log.w(TAG, "Interstitial load failed: $error — $message")
+                    }
+                    if (interstitialRetryCount < MAX_LOAD_RETRIES) {
+                        val delay = backoffDelayMs(interstitialRetryCount++)
+                        mainHandler.postDelayed({ preloadInterstitial() }, delay)
+                    }
                 }
             }
         )
@@ -160,6 +192,7 @@ object UnityAdsManager {
                     Log.w(TAG, "Interstitial show failed: $error — $message")
                     isInterstitialShowing = false
                     isInterstitialLoaded = false
+                    interstitialRetryCount = 0
                     preloadInterstitial()
                 }
 
@@ -179,6 +212,7 @@ object UnityAdsManager {
                     Log.d(TAG, "Interstitial complete: $state")
                     isInterstitialShowing = false
                     isInterstitialLoaded = false
+                    interstitialRetryCount = 0
                     lastInterstitialShownAt = System.currentTimeMillis()
                     preloadInterstitial()
                 }
@@ -201,6 +235,8 @@ fun UnityBannerAdBar(
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     var initialized by remember { mutableStateOf(UnityAdsManager.isInitialized.value) }
+    var isBannerLoaded by remember { mutableStateOf(false) }
+    val retryHandler = remember { Handler(Looper.getMainLooper()) }
 
     LaunchedEffect(Unit) {
         UnityAdsManager.initialize(context)
@@ -213,9 +249,14 @@ fun UnityBannerAdBar(
         modifier = modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
-            .border(width = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            .then(
+                if (isBannerLoaded) {
+                    Modifier.border(width = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                } else {
+                    Modifier
+                }
+            )
             .navigationBarsPadding()
-            .height(54.dp)
             .testTag("unity_banner_ad_container"),
         contentAlignment = Alignment.Center
     ) {
@@ -223,7 +264,16 @@ fun UnityBannerAdBar(
             AndroidView(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp),
+                    .height(50.dp)
+                    .layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints)
+                        val reportedHeight = if (isBannerLoaded) placeable.height else 0
+                        layout(placeable.width, reportedHeight) {
+                            if (isBannerLoaded) {
+                                placeable.placeRelative(0, 0)
+                            }
+                        }
+                    },
                 factory = { ctx ->
                     val container = FrameLayout(ctx).apply {
                         layoutParams = ViewGroup.LayoutParams(
@@ -237,9 +287,12 @@ fun UnityBannerAdBar(
                         UnityBannerSize(320, 50)
                     )
                     bannerView.listener = object : BannerView.IListener {
-                        private val handler = Handler(Looper.getMainLooper())
+                        private var retryCount = 0
+
                         override fun onBannerLoaded(bannerAdView: BannerView?) {
                             Log.d("UnityBanner", "Banner loaded: ${UnityAdsManager.BANNER_PLACEMENT_ID}")
+                            retryCount = 0
+                            isBannerLoaded = true
                         }
 
                         override fun onBannerShown(bannerAdView: BannerView?) {
@@ -254,12 +307,21 @@ fun UnityBannerAdBar(
                             bannerAdView: BannerView?,
                             errorInfo: BannerErrorInfo?
                         ) {
-                            Log.w("UnityBanner", "Banner load failed: ${errorInfo?.errorMessage}")
-                            handler.postDelayed({
-                                if (!activity.isFinishing && !activity.isDestroyed) {
-                                    bannerAdView?.load()
-                                }
-                            }, 15_000L)
+                            isBannerLoaded = false
+                            if (errorInfo?.errorCode == BannerErrorCode.NO_FILL) {
+                                Log.i("UnityBanner", "No banner fill available for ${UnityAdsManager.BANNER_PLACEMENT_ID}")
+                            } else {
+                                Log.w("UnityBanner", "Banner load failed: ${errorInfo?.errorMessage}")
+                            }
+                            if (retryCount < 4) {
+                                val delayMs = min(30_000L * (1L shl retryCount), 300_000L)
+                                retryCount++
+                                retryHandler.postDelayed({
+                                    if (!activity.isFinishing && !activity.isDestroyed) {
+                                        bannerAdView?.load()
+                                    }
+                                }, delayMs)
+                            }
                         }
 
                         override fun onBannerLeftApplication(bannerAdView: BannerView?) {}
@@ -275,6 +337,7 @@ fun UnityBannerAdBar(
                     container
                 },
                 onRelease = { container ->
+                    retryHandler.removeCallbacksAndMessages(null)
                     for (i in 0 until container.childCount) {
                         val child = container.getChildAt(i)
                         if (child is BannerView) {

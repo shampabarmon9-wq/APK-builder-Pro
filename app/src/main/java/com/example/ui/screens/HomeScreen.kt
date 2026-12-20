@@ -70,6 +70,7 @@ fun HomeScreen(
     onOpenProjectConfig: () -> Unit,
     onStartConvert: () -> Unit,
     onOpenWebPreview: () -> Unit,
+    onSelectEngineMode: (BuildEngineMode) -> Unit,
     onOpenGitHub: () -> Unit,
     onOpenExplorer: () -> Unit,
     onOpenLogs: () -> Unit,
@@ -90,15 +91,23 @@ fun HomeScreen(
     val project = uiState.inspectedProject
     val config = uiState.projectConfig
 
-    val engineBadgeText = when {
-        settings.buildServerUrl.isNotBlank() -> "Cloud Server Linked"
-        uiState.githubUser != null -> "GitHub @${uiState.githubUser.login}"
-        else -> "Preview + Bundle Mode"
+    val engineBadgeText = when (uiState.selectedEngineMode) {
+        BuildEngineMode.GITHUB_ACTIONS -> {
+            if (settings.githubToken.isNotBlank()) "Cloud APK Builder Ready" else "Add GitHub Token for APK"
+        }
+        BuildEngineMode.CUSTOM_SERVER -> {
+            if (settings.buildServerUrl.isNotBlank()) "Cloud Server Linked" else "Set Build Server URL"
+        }
+        BuildEngineMode.EXPORT_BUNDLE -> "Source ZIP Mode (Manual)"
     }
-    val engineBadgeColor = when {
-        settings.buildServerUrl.isNotBlank() -> MaterialTheme.colorScheme.primary
-        uiState.githubUser != null -> MaterialTheme.colorScheme.secondary
-        else -> MaterialTheme.colorScheme.tertiary
+    val engineBadgeColor = when (uiState.selectedEngineMode) {
+        BuildEngineMode.GITHUB_ACTIONS -> {
+            if (settings.githubToken.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary
+        }
+        BuildEngineMode.CUSTOM_SERVER -> {
+            if (settings.buildServerUrl.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary
+        }
+        BuildEngineMode.EXPORT_BUNDLE -> MaterialTheme.colorScheme.secondary
     }
 
     Scaffold(
@@ -658,24 +667,30 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 EngineMiniCard(
-                    title = "Cloud Server",
+                    title = "GH Cloud APK",
+                    subtitle = if (settings.githubToken.isNotBlank()) "Real APK" else "Add Token",
+                    selected = uiState.selectedEngineMode == BuildEngineMode.GITHUB_ACTIONS,
+                    onClick = {
+                        onSelectEngineMode(BuildEngineMode.GITHUB_ACTIONS)
+                        if (settings.githubToken.isBlank()) onOpenGitHub()
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                EngineMiniCard(
+                    title = "Build Server",
                     subtitle = if (settings.buildServerUrl.isNotBlank()) "Ready" else "Set URL",
                     selected = uiState.selectedEngineMode == BuildEngineMode.CUSTOM_SERVER,
-                    onClick = onOpenProjectConfig,
+                    onClick = {
+                        onSelectEngineMode(BuildEngineMode.CUSTOM_SERVER)
+                        if (settings.buildServerUrl.isBlank()) onOpenSettings()
+                    },
                     modifier = Modifier.weight(1f)
                 )
                 EngineMiniCard(
-                    title = "GH Actions",
-                    subtitle = if (uiState.githubUser != null) "Linked" else "Connect",
-                    selected = uiState.selectedEngineMode == BuildEngineMode.GITHUB_ACTIONS,
-                    onClick = onOpenGitHub,
-                    modifier = Modifier.weight(1f)
-                )
-                EngineMiniCard(
-                    title = "Project ZIP",
-                    subtitle = "No Error",
+                    title = "Source ZIP",
+                    subtitle = "Manual",
                     selected = uiState.selectedEngineMode == BuildEngineMode.EXPORT_BUNDLE,
-                    onClick = onOpenProjectConfig,
+                    onClick = { onSelectEngineMode(BuildEngineMode.EXPORT_BUNDLE) },
                     modifier = Modifier.weight(1f)
                 )
             }
