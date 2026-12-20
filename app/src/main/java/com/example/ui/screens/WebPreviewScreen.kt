@@ -30,12 +30,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.BuildConfig
-import com.example.ui.components.StudioCard
 import com.example.ui.theme.JetBrainsMono
 import com.example.viewmodel.BuilderUiState
 import java.io.ByteArrayInputStream
@@ -46,10 +44,6 @@ import java.util.Locale
 
 private const val PREVIEW_VIRTUAL_HOST = "appassets.androidplatform.net"
 private const val PREVIEW_VIRTUAL_ORIGIN = "https://$PREVIEW_VIRTUAL_HOST/"
-private val UNBUILT_TSX_REGEX = Regex(
-    """src\s*=\s*["'][^"']*\.(?:tsx?|jsx)(?:\?[^"']*)?["']""",
-    RegexOption.IGNORE_CASE
-)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -79,15 +73,6 @@ fun WebPreviewScreen(
         }
     }
 
-    // Detect unbuilt React/Vite/TypeScript/CRA source ZIPs (cannot execute directly in WebView)
-    val unbuiltSourceRef = remember(entryFile) {
-        if (entryFile != null && entryFile.exists() && entryFile.length() <= 256 * 1024) {
-            val html = runCatching { entryFile.readText(Charsets.UTF_8) }.getOrDefault("")
-            UNBUILT_TSX_REGEX.find(html)?.value
-                ?: if (html.contains("%PUBLIC_URL%")) "%PUBLIC_URL% (unbuilt Create React App)" else null
-        } else null
-    }
-
     // Build a case-insensitive relative-path index for Windows-packaged ZIPs
     val assetIndex = remember(rootDir) {
         val map = HashMap<String, File>()
@@ -110,6 +95,7 @@ fun WebPreviewScreen(
     val config = uiState.projectConfig
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var loadProgress by remember { mutableIntStateOf(0) }
+    var pageReady by remember { mutableStateOf(false) }
     var consoleError by remember { mutableStateOf<String?>(null) }
 
     BackHandler {
@@ -152,6 +138,7 @@ fun WebPreviewScreen(
                         IconButton(
                             onClick = {
                                 consoleError = null
+                                pageReady = false
                                 webViewRef?.reload()
                             }
                         ) {
@@ -184,52 +171,6 @@ fun WebPreviewScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Text("No HTML entry file available to preview.")
-                }
-            }
-
-            unbuiltSourceRef != null -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(paddingValues)
-                        .padding(20.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    StudioCard(borderColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.6f)) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(
-                                Icons.Filled.Warning,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.size(44.dp)
-                            )
-                            Text(
-                                text = "Unbuilt React / TypeScript ZIP",
-                                style = MaterialTheme.typography.titleMedium,
-                                textAlign = TextAlign.Center
-                            )
-                            Text(
-                                text = "This project's $entryName loads raw TypeScript/JSX ($unbuiltSourceRef) with no compiled dist/ folder inside. Android WebView & browsers cannot run unbuilt .tsx/.ts files directly—that's why it showed a white screen.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center
-                            )
-                            Text(
-                                text = "Fix: Build the web app first (npm run build) and upload the dist/ folder ZIP, or export a single-file HTML version.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                textAlign = TextAlign.Center
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Button(onClick = onNavigateBack, shape = RoundedCornerShape(12.dp)) {
-                                Text("Back to Studio")
-                            }
-                        }
-                    }
                 }
             }
 
@@ -278,11 +219,14 @@ fun WebPreviewScreen(
                         }
                     }
 
-                    key(entryFile.absolutePath, assetIndex.size) {
-                        AndroidView(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    ) {
+                        key(entryFile.absolutePath, assetIndex.size) {
+                            AndroidView(
+                                modifier = Modifier.fillMaxSize(),
                             factory = { ctx ->
                                 if (BuildConfig.DEBUG) {
                                     WebView.setWebContentsDebuggingEnabled(true)
@@ -343,6 +287,7 @@ fun WebPreviewScreen(
                                         }
 
                                         override fun onPageFinished(view: WebView?, url: String?) {
+                                            view?.post { pageReady = true }
                                             view?.postDelayed({
                                                 if (consoleError == null) {
                                                     view.evaluateJavascript(
@@ -353,7 +298,7 @@ fun WebPreviewScreen(
                                                         }
                                                     }
                                                 }
-                                            }, 1500L)
+                                            }, 8000L)
                                         }
                                     }
 
@@ -419,6 +364,27 @@ fun WebPreviewScreen(
                                 wv.destroy()
                             }
                         )
+                        }
+                        if (!pageReady && consoleError == null) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(MaterialTheme.colorScheme.background),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    CircularProgressIndicator()
+                                    Text(
+                                        text = if (loadProgress in 1..99) "Loading app ($loadProgress%)..." else "Compiling & loading project...",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

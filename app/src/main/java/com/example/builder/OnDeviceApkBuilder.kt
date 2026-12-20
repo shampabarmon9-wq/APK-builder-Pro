@@ -126,23 +126,15 @@ object OnDeviceApkBuilder {
                 )
             }
 
-            val entryBytes = bundlePlan.files[bundlePlan.entryFile]
-            if (isUnbuiltModuleHtml(entryBytes)) {
-                return@withContext Result.failure(
-                    IllegalStateException(
-                        "This ZIP contains unbuilt React/TypeScript/JSX source (${bundlePlan.entryFile}) with no compiled dist/ or build/ folder. Android WebView cannot run raw .tsx/.ts/.jsx files directly—run 'npm run build' first and upload the built output ZIP."
-                    )
-                )
+            val bundled = OnDeviceWebBundler.prepareWebBundle(
+                context = context,
+                rawFiles = bundlePlan.files,
+                entryFile = bundlePlan.entryFile
+            )
+            onLog("> Step 3/6: Web root '${bundlePlan.webRootLabel}' • Entry: ${bundled.entryFile} (${bundled.files.size} clean game file(s), removed ${bundled.removedJunkCount} extra/junk file(s))")
+            if (bundled.compiledReactTs) {
+                onLog("> On-Device Compiler: Wired React 18 + Babel TypeScript/JSX runtime (${bundled.externalPackages.size} external pkg(s))")
             }
-            if (isUnbuiltCraHtml(entryBytes)) {
-                return@withContext Result.failure(
-                    IllegalStateException(
-                        "This ZIP contains an unbuilt Create React App template (${bundlePlan.entryFile} with %PUBLIC_URL%) and no compiled build/ folder. Upload the compiled build/ output ZIP."
-                    )
-                )
-            }
-
-            onLog("> Step 3/6: Web root '${bundlePlan.webRootLabel}' • Entry: ${bundlePlan.entryFile} (${bundlePlan.files.size} bundled files)")
             onProgress(0.36f, "Patching AndroidManifest.xml & resources...")
 
             // Step 4: Load clean base WebView shell & patch binary AndroidManifest.xml + resources.arsc
@@ -194,7 +186,7 @@ object OnDeviceApkBuilder {
             shellEntries["resources.arsc"] = ApkSignerV1V2.ZipEntryData("resources.arsc", patchedArsc, stored = true)
             onLog("> Step 4/6: Patched binary manifest & resources ($safePkg, label=\"$safeAppName\")")
 
-            // Step 5: Generate custom launcher icons + bundle ALL web assets into assets/www/
+            // Step 5: Generate custom launcher icons + bundle ALL cleaned web assets into assets/www/
             onProgress(0.52f, "Embedding icons & web assets...")
             val baseLogo = loadLogoBitmap(context, config, safeAppName)
             for ((dir, px) in ICON_DENSITIES) {
@@ -207,7 +199,7 @@ object OnDeviceApkBuilder {
 
             val cfgJson = JSONObject()
                 .put("appName", safeAppName)
-                .put("entryFile", bundlePlan.entryFile)
+                .put("entryFile", bundled.entryFile)
                 .put("enableJs", config.enableJavaScript)
                 .put("enableDomStorage", config.enableDomStorage)
                 .put("enableZoom", config.enableZoom)
@@ -219,7 +211,7 @@ object OnDeviceApkBuilder {
                 stored = false
             )
 
-            for ((relPath, bytes) in bundlePlan.files) {
+            for ((relPath, bytes) in bundled.files) {
                 val safeRel = normalizePath(relPath)
                 if (safeRel.isBlank() || safeRel.contains("..")) continue
                 val entryName = "assets/www/$safeRel"
@@ -229,7 +221,7 @@ object OnDeviceApkBuilder {
                     lower.endsWith(".mp3") || lower.endsWith(".mp4") || lower.endsWith(".ogg")
                 shellEntries[entryName] = ApkSignerV1V2.ZipEntryData(entryName, bytes, stored = alreadyCompressed)
             }
-            onLog("> Step 5/6: Embedded ${bundlePlan.files.size} asset(s) + 5-density custom launcher icons")
+            onLog("> Step 5/6: Embedded ${bundled.files.size} asset(s) + 5-density custom launcher icons")
 
             // Step 6: Zipalign & cryptographically sign with RSA-2048 (v1 JAR + v2 APK Signature Scheme)
             onProgress(0.76f, "Zipaligning & signing APK (v1 + v2)...")

@@ -454,16 +454,41 @@ object ProjectInspector {
             )
         )
         val bestPreviewHtml = bestPreviewFile?.absolutePath
+        var finalPreviewEntryPath = bestPreviewHtml
+        var finalPreviewDirPath = bestPreviewHtml?.let { File(it).parent } ?: previewDir.absolutePath
 
         if (bestPreviewFile != null) {
-            val htmlText = readSmallHtml(bestPreviewFile)
-            when {
-                unbuiltTsxRegex.containsMatchIn(htmlText) -> warnings.add(
-                    "Detected unbuilt React/TypeScript/JSX source (${bestPreviewFile.name}) with no compiled dist/ or build/ folder. Run 'npm run build' and upload the built output ZIP for Live Preview & APK."
-                )
-                htmlText.contains("%PUBLIC_URL%") -> warnings.add(
-                    "Detected unbuilt Create React App template (${bestPreviewFile.name}) with %PUBLIC_URL% placeholders and no build/ folder. Upload the compiled build/ folder ZIP."
-                )
+            val webRootDir = bestPreviewFile.parentFile
+            if (webRootDir != null && webRootDir.exists() && webRootDir.isDirectory) {
+                runCatching {
+                    val rootPrefix = webRootDir.canonicalPath + File.separator
+                    val webFiles = LinkedHashMap<String, ByteArray>()
+                    webRootDir.walkTopDown().maxDepth(12).forEach { f ->
+                        if (f.isFile) {
+                            val rel = runCatching { f.canonicalPath.removePrefix(rootPrefix).replace('\\', '/') }.getOrNull()
+                            if (!rel.isNullOrBlank() && f.length() <= 20L * 1024L * 1024L) {
+                                webFiles[rel] = f.readBytes()
+                            }
+                        }
+                    }
+                    val entryRel = bestPreviewFile.canonicalPath.removePrefix(rootPrefix).replace('\\', '/')
+                    if (webFiles.containsKey(entryRel)) {
+                        val bundled = com.example.builder.OnDeviceWebBundler.prepareWebBundle(context, webFiles, entryRel)
+                        com.example.builder.OnDeviceWebBundler.writeBundleToDirectory(bundled, previewDir)
+                        val preparedEntry = File(previewDir, bundled.entryFile)
+                        if (preparedEntry.exists()) {
+                            finalPreviewEntryPath = preparedEntry.absolutePath
+                            finalPreviewDirPath = previewDir.absolutePath
+                            if (bundled.compiledReactTs) {
+                                warnings.add("React/TypeScript project detected — automatically cleaned ${bundled.removedJunkCount} extra file(s) & prepared on-device runtime for Live Preview and APK.")
+                            } else if (bundled.removedJunkCount > 0) {
+                                warnings.add("Auto-cleaned ${bundled.removedJunkCount} extra/junk file(s) for smoother Preview & APK build.")
+                            }
+                        }
+                    }
+                }.onFailure { err ->
+                    warnings.add("Preview preparation note: ${err.localizedMessage}")
+                }
             }
         }
 
@@ -494,8 +519,8 @@ object ProjectInspector {
             detectedVersionCode = detectedVersionCode,
             extractedLogoPath = bestLogoCandidate?.second?.absolutePath,
             extractedDirPath = extractedDir.absolutePath,
-            previewEntryPath = bestPreviewHtml,
-            previewDirPath = bestPreviewHtml?.let { File(it).parent } ?: previewDir.absolutePath,
+            previewEntryPath = finalPreviewEntryPath,
+            previewDirPath = finalPreviewDirPath,
             hasAndroidManifest = hasManifest,
             hasGradleBuild = hasGradle,
             hasIndexHtml = hasAnyHtml,
