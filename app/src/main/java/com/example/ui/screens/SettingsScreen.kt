@@ -212,11 +212,8 @@ fun SettingsScreen(
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    "Android phones cannot run Gradle, AAPT2, or apksigner offline. An invalid or unsigned ZIP renamed to .apk always shows 'Problem parsing the package'.\n\n" +
-                        "To build a 100% real installable APK:\n" +
-                        "1. Connect a Cloud Build Server URL above, OR\n" +
-                        "2. Connect GitHub and trigger GitHub Actions cloud builds, OR\n" +
-                        "3. Export the ready-to-compile Android Project ZIP (with .github/workflows/build-apk.yml).",
+                    "HTML files, Web ZIPs, and GitHub web repositories are compiled directly on this device into real, 4-byte zipaligned, v1+v2 signed Android APKs—no GitHub token or server needed.\n\n" +
+                        "Only pure Kotlin/Java Gradle source ZIPs require an optional Custom Build Server URL above.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

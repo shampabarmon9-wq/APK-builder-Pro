@@ -345,8 +345,8 @@ fun ProjectConfigScreen(
                 BuildEngineMode.entries.forEach { mode ->
                     val selected = uiState.selectedEngineMode == mode
                     val icon = when (mode) {
+                        BuildEngineMode.ON_DEVICE -> Icons.Filled.Build
                         BuildEngineMode.CUSTOM_SERVER -> Icons.Filled.CloudUpload
-                        BuildEngineMode.GITHUB_ACTIONS -> Icons.Outlined.Code
                         BuildEngineMode.EXPORT_BUNDLE -> Icons.Outlined.FolderZip
                     }
                     Surface(

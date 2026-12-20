@@ -84,9 +84,9 @@ fun SuccessScreen(
 
             Text(
                 text = if (isApk) {
-                    "Verified installable Android package compiled from your project."
+                    "Verified v1+v2 signed Android APK built directly on your device—ready to install or share."
                 } else {
-                    "Includes your HTML/Web assets, custom App Logo, package name, and .github/workflows/build-apk.yml for 1-click real APK compilation."
+                    "Exported Android source project ZIP with your custom App Logo, package name, and web assets."
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

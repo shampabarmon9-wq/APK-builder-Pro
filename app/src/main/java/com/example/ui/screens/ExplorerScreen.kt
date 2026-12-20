@@ -13,7 +13,7 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material3.*
@@ -208,7 +208,7 @@ fun ExplorerScreen(
                                 file.name.endsWith(".js") || file.name.endsWith(".css") ||
                                 file.name.endsWith(".kts") || file.name.endsWith(".gradle") -> Icons.Filled.Code
                             file.name.endsWith(".png") || file.name.endsWith(".jpg") || file.name.endsWith(".webp") -> Icons.Filled.Image
-                            else -> Icons.Filled.InsertDriveFile
+                            else -> Icons.AutoMirrored.Filled.InsertDriveFile
                         }
                         Surface(
                             shape = RoundedCornerShape(12.dp),

@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.builder.OnDeviceApkBuilder
 import com.example.data.*
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,10 +24,13 @@ data class BuilderUiState(
     val projectConfig: ProjectConfig = ProjectConfig(),
     val githubUser: GitHubUser? = null,
     val githubRepos: List<GitHubRepo> = emptyList(),
+    val gitHubSearchResults: List<GitHubUser> = emptyList(),
+    val selectedSearchAccount: GitHubUser? = null,
+    val isSearchingGitHub: Boolean = false,
     val isLoadingGitHub: Boolean = false,
     val gitHubError: String? = null,
     val gitHubRepoQuery: String = "",
-    val selectedEngineMode: BuildEngineMode = BuildEngineMode.GITHUB_ACTIONS,
+    val selectedEngineMode: BuildEngineMode = BuildEngineMode.ON_DEVICE,
     val buildStatus: BuildStatus = BuildStatus.IDLE,
     val buildProgress: Float = 0f,
     val buildStatusText: String = "Ready",
@@ -54,14 +58,11 @@ class BuilderViewModel(application: Application) : AndroidViewModel(application)
     private var buildJob: Job? = null
 
     init {
-        // Auto-reconnect saved GitHub profile on launch if username or token exists
+        // Auto-reconnect saved GitHub username on launch (no token required)
         viewModelScope.launch {
             val saved = prefs.settingsFlow.first()
-            if (saved.githubUsername.isNotBlank() || saved.githubToken.isNotBlank()) {
-                connectGitHub(saved.githubUsername, saved.githubToken, silent = true)
-            }
-            if (saved.buildServerUrl.isNotBlank()) {
-                _uiState.update { it.copy(selectedEngineMode = BuildEngineMode.CUSTOM_SERVER) }
+            if (saved.githubUsername.isNotBlank()) {
+                connectGitHubAccount(saved.githubUsername, silent = true)
             }
         }
     }
@@ -81,10 +82,13 @@ class BuilderViewModel(application: Application) : AndroidViewModel(application)
                 val inspected = ProjectInspector.inspectUri(app, uri, forceHtml)
                 val autoWeb = inspected.sourceType == ProjectSourceType.HTML_FILE ||
                     inspected.sourceType == ProjectSourceType.ZIP_WEB
+                val baseAppName = inspected.detectedAppName
+                    ?: inspected.sourceName.substringBeforeLast('.').replace('_', ' ').replace('-', ' ')
+                val autoPkg = inspected.detectedPackageName?.takeIf { ProjectConfig.PACKAGE_REGEX.matches(it) }
+                    ?: makeDefaultPackage(baseAppName)
                 val newConfig = ProjectConfig(
-                    appName = inspected.detectedAppName
-                        ?: inspected.sourceName.substringBeforeLast('.').replace('_', ' ').replace('-', ' '),
-                    packageName = inspected.detectedPackageName.orEmpty(),
+                    appName = baseAppName,
+                    packageName = autoPkg,
                     versionName = inspected.detectedVersionName ?: "1.0.0",
                     versionCode = inspected.detectedVersionCode ?: "1",
                     customLogoUri = null,
@@ -93,8 +97,9 @@ class BuilderViewModel(application: Application) : AndroidViewModel(application)
                     isSaved = false
                 )
                 val preferredEngine = when {
-                    settings.value.buildServerUrl.isNotBlank() -> BuildEngineMode.CUSTOM_SERVER
-                    else -> BuildEngineMode.GITHUB_ACTIONS
+                    inspected.hasGradleBuild && !inspected.hasIndexHtml && settings.value.buildServerUrl.isNotBlank() ->
+                        BuildEngineMode.CUSTOM_SERVER
+                    else -> BuildEngineMode.ON_DEVICE
                 }
                 val summaryMsg = buildString {
                     append("Loaded ${inspected.sourceName}")
@@ -129,32 +134,41 @@ class BuilderViewModel(application: Application) : AndroidViewModel(application)
     fun selectGitHubRepo(repo: GitHubRepo, onReady: () -> Unit) {
         viewModelScope.launch {
             _uiState.update { it.copy(isInspecting = true, inspectError = null) }
-            val token = settings.value.githubToken
-            val inspected = GitHubService.inspectRepo(repo, token)
+            val inspected = GitHubService.inspectRepo(repo)
+            val baseName = inspected.detectedAppName ?: repo.name
+            val autoPkg = inspected.detectedPackageName?.takeIf { ProjectConfig.PACKAGE_REGEX.matches(it) }
+                ?: makeDefaultPackage(baseName)
             val newConfig = ProjectConfig(
-                appName = inspected.detectedAppName ?: repo.name,
-                packageName = inspected.detectedPackageName.orEmpty(),
+                appName = baseName,
+                packageName = autoPkg,
                 versionName = inspected.detectedVersionName ?: "1.0.0",
                 versionCode = inspected.detectedVersionCode ?: "1",
                 isWebViewWrap = inspected.hasIndexHtml && !inspected.hasAndroidManifest,
                 isSaved = false
             )
-            val preferredEngine = when {
-                inspected.hasGitHubWorkflow && token.isNotBlank() -> BuildEngineMode.GITHUB_ACTIONS
-                settings.value.buildServerUrl.isNotBlank() -> BuildEngineMode.CUSTOM_SERVER
-                else -> BuildEngineMode.GITHUB_ACTIONS
-            }
             _uiState.update {
                 it.copy(
                     isInspecting = false,
                     inspectedProject = inspected,
                     projectConfig = newConfig,
-                    selectedEngineMode = preferredEngine,
+                    selectedEngineMode = BuildEngineMode.ON_DEVICE,
                     snackbarMessage = "Selected ${repo.fullName}"
                 )
             }
             onReady()
         }
+    }
+
+    private fun makeDefaultPackage(appName: String): String {
+        val prefix = settings.value.defaultPackagePrefix.trim().trim('.').lowercase()
+            .takeIf { ProjectConfig.PACKAGE_REGEX.matches("$it.app") }
+            ?: "com.appstudio"
+        val slug = appName.lowercase()
+            .replace(Regex("[^a-z0-9]+"), "")
+            .take(18)
+            .ifBlank { "webapp" }
+        val safeTail = if (slug.first().isDigit()) "a$slug" else slug
+        return "$prefix.$safeTail"
     }
 
     fun clearProject() {
@@ -212,26 +226,70 @@ class BuilderViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(gitHubRepoQuery = query) }
     }
 
-    fun connectGitHub(username: String, token: String, silent: Boolean = false) {
+    fun searchGitHubAccounts(query: String) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isSearchingGitHub = true,
+                    gitHubError = null,
+                    selectedSearchAccount = null,
+                    gitHubSearchResults = emptyList()
+                )
+            }
+            val result = GitHubService.searchAccounts(query)
+            result.onSuccess { accounts ->
+                _uiState.update {
+                    it.copy(
+                        isSearchingGitHub = false,
+                        gitHubSearchResults = accounts,
+                        selectedSearchAccount = accounts.firstOrNull { acc ->
+                            acc.login.equals(query.trim().removePrefix("@"), ignoreCase = true)
+                        },
+                        gitHubError = if (accounts.isEmpty()) "No GitHub accounts found for '$query'." else null
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isSearchingGitHub = false,
+                        gitHubError = err.localizedMessage ?: "Account search failed"
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectSearchAccount(account: GitHubUser) {
+        _uiState.update { it.copy(selectedSearchAccount = account, gitHubError = null) }
+    }
+
+    fun addSelectedGitHubAccount() {
+        val chosen = _uiState.value.selectedSearchAccount ?: return
+        connectGitHubAccount(chosen.login, silent = false)
+    }
+
+    fun connectGitHubAccount(username: String, silent: Boolean = false) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingGitHub = true, gitHubError = null) }
-            val result = GitHubService.fetchProfileAndRepos(username, token)
+            val result = GitHubService.fetchProfileAndRepos(username)
             result.onSuccess { (user, repos) ->
-                prefs.saveGitHubCredentials(user.login, token)
+                prefs.saveGitHubCredentials(user.login, "")
                 _uiState.update {
                     it.copy(
                         isLoadingGitHub = false,
                         githubUser = user,
                         githubRepos = repos,
+                        gitHubSearchResults = emptyList(),
+                        selectedSearchAccount = null,
                         gitHubError = null,
-                        snackbarMessage = if (silent) null else "Connected @${user.login} (${repos.size} repos)"
+                        snackbarMessage = if (silent) null else "Added @${user.login} (${repos.size} repos)"
                     )
                 }
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(
                         isLoadingGitHub = false,
-                        gitHubError = err.localizedMessage ?: "Failed to connect GitHub",
+                        gitHubError = err.localizedMessage ?: "Failed to load GitHub account",
                         snackbarMessage = if (silent) null else err.localizedMessage
                     )
                 }
@@ -246,9 +304,11 @@ class BuilderViewModel(application: Application) : AndroidViewModel(application)
                 it.copy(
                     githubUser = null,
                     githubRepos = emptyList(),
+                    gitHubSearchResults = emptyList(),
+                    selectedSearchAccount = null,
                     gitHubError = null,
                     gitHubRepoQuery = "",
-                    snackbarMessage = "GitHub profile disconnected"
+                    snackbarMessage = "GitHub account removed"
                 )
             }
         }
@@ -296,47 +356,76 @@ class BuilderViewModel(application: Application) : AndroidViewModel(application)
             _uiState.update {
                 it.copy(
                     buildStatus = BuildStatus.RUNNING,
-                    buildProgress = 0.04f,
+                    buildProgress = 0.05f,
                     buildStatusText = "Starting ${mode.label}...",
                     buildLogs = emptyList(),
                     latestArtifact = null
                 )
             }
 
-            pushLog("> APK Builder Pro Engine — Mode: ${mode.label}")
-            pushLog("> Project: ${project.sourceName}")
-            pushLog("> App Name: ${config.appName.ifBlank { "(unset)" }} | Package: ${config.packageName.ifBlank { "(unset)" }}")
-
-            if (!config.isPackageNameValid) {
-                pushLog("> WARN: Package name '${config.packageName}' is missing or invalid.")
-                if (mode == BuildEngineMode.CUSTOM_SERVER) {
-                    pushLog("> ERROR: A valid package name (e.g. com.yourname.app) is required before compiling an APK.")
-                    finishBuild(
-                        project,
-                        config,
-                        mode,
-                        BuildStatus.FAILED,
-                        "Invalid package name",
-                        logs
-                    )
-                    return@launch
-                }
-            }
+            pushLog("> APK Builder Pro — Engine: ${mode.label}")
+            pushLog("> Source: ${project.sourceName}")
+            pushLog("> App: ${config.appName.ifBlank { "(auto)" }} | Pkg: ${config.packageName.ifBlank { "(auto)" }}")
 
             val app = getApplication<Application>()
             val currentSettings = settings.value
 
             when (mode) {
+                BuildEngineMode.ON_DEVICE -> {
+                    val repo = project.linkedRepo
+                    val extraWebFiles = if (repo != null) {
+                        pushLog("> Downloading web files from public repo ${repo.fullName}...")
+                        updateProg(0.08f, "Fetching files from ${repo.name}...")
+                        val fetched = GitHubService.fetchRepoWebFiles(repo)
+                        if (fetched.isEmpty()) {
+                            pushLog("> ERROR: No HTML/CSS/JS files found in ${repo.fullName}.")
+                            updateProg(1f, "Build stopped")
+                            finishBuild(project, config, mode, BuildStatus.FAILED, "No web files in repo", logs)
+                            return@launch
+                        }
+                        fetched
+                    } else {
+                        emptyMap()
+                    }
+
+                    val res = OnDeviceApkBuilder.buildApk(
+                        context = app,
+                        project = project,
+                        config = config,
+                        extraWebFiles = extraWebFiles,
+                        onLog = ::pushLog,
+                        onProgress = ::updateProg
+                    )
+                    res.onSuccess { apkFile ->
+                        val verification = ApkShareHelper.verifyApkFile(app, apkFile)
+                        val artifact = BuildArtifact(
+                            filePath = apkFile.absolutePath,
+                            fileName = apkFile.name,
+                            isApk = true,
+                            appName = config.appName.ifBlank { apkFile.nameWithoutExtension },
+                            packageName = verification.parsedPackageName ?: config.packageName,
+                            versionName = verification.parsedVersionName ?: config.versionName,
+                            engineMode = mode,
+                            verification = verification
+                        )
+                        _uiState.update { it.copy(latestArtifact = artifact) }
+                        finishBuild(project, config, mode, BuildStatus.SUCCESS, "Real signed APK ready", logs)
+                        onCompleteNavigateSuccess()
+                    }.onFailure { err ->
+                        pushLog("> ERROR: ${err.localizedMessage}")
+                        updateProg(1f, "Build failed")
+                        finishBuild(project, config, mode, BuildStatus.FAILED, err.localizedMessage ?: "Build failed", logs)
+                    }
+                }
+
                 BuildEngineMode.CUSTOM_SERVER -> {
                     if (currentSettings.buildServerUrl.isBlank()) {
-                        pushLog("> ERROR: No Cloud Build Server URL configured.")
-                        pushLog("> Open Settings -> Cloud Build Server URL to connect your Gradle/aapt2 server.")
-                        pushLog("> Tip: You can also use 'GitHub Actions Cloud' or 'Export Android Project' for free real APK builds.")
+                        pushLog("> ERROR: No Custom Build Server URL configured.")
+                        pushLog("> Add your server URL in Settings, or use the On-Device APK Engine for HTML/Web ZIP apps.")
                         updateProg(1f, "Build Server URL required")
                         finishBuild(project, config, mode, BuildStatus.FAILED, "Build Server URL not set", logs)
                         return@launch
                     }
-
                     val res = ProjectBundleExporter.uploadToBuildServer(
                         context = app,
                         serverUrl = currentSettings.buildServerUrl,
@@ -367,96 +456,6 @@ class BuilderViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
 
-                BuildEngineMode.GITHUB_ACTIONS -> {
-                    val token = currentSettings.githubToken
-                    if (token.isBlank()) {
-                        pushLog("> ERROR: GitHub Personal Access Token required to compile real APKs in the cloud.")
-                        pushLog("> 1. Open GitHub tab and paste a GitHub Classic Token with 'repo' + 'workflow' scopes.")
-                        pushLog("> 2. Tap Convert to APK again — your HTML, ZIP, or repo will compile into a real signed .apk (1–2 min).")
-                        updateProg(1f, "GitHub Token required to build APK")
-                        finishBuild(project, config, mode, BuildStatus.FAILED, "GitHub Token needed", logs)
-                        return@launch
-                    }
-
-                    val repo = project.linkedRepo
-                    val res = if (repo != null) {
-                        val isWebRepo = project.hasIndexHtml && !project.hasAndroidManifest && !project.hasGradleBuild
-                        if (isWebRepo) {
-                            pushLog("> Detected HTML/Web GitHub repo — fetching web assets & wrapping into Android APK...")
-                            updateProg(0.08f, "Fetching web files from ${repo.name}...")
-                            val webFiles = GitHubService.fetchRepoWebFiles(repo, token)
-                            if (webFiles.isEmpty()) {
-                                Result.failure(Exception("Could not read HTML/web files from ${repo.fullName}."))
-                            } else {
-                                val filesMap = ProjectBundleExporter.buildProjectFilesMap(
-                                    context = app,
-                                    project = project,
-                                    config = config,
-                                    extraWebFiles = webFiles,
-                                    onLog = ::pushLog
-                                )
-                                GitHubService.buildLocalProjectViaGitHubActions(
-                                    context = app,
-                                    files = filesMap,
-                                    appName = config.appName.ifBlank { repo.name },
-                                    token = token,
-                                    onLog = ::pushLog,
-                                    onProgress = ::updateProg
-                                )
-                            }
-                        } else {
-                            GitHubService.triggerGitHubActionsBuild(
-                                context = app,
-                                repo = repo,
-                                token = token,
-                                workflowYamlToInject = ProjectBundleExporter.ANDROID_PROJECT_GITHUB_WORKFLOW,
-                                onLog = ::pushLog,
-                                onProgress = ::updateProg
-                            )
-                        }
-                    } else {
-                        // Local HTML file, Web ZIP, or Android ZIP -> compile via real GitHub Actions Cloud!
-                        pushLog("> Packaging ${project.sourceType.label} for real cloud APK compilation...")
-                        updateProg(0.06f, "Preparing Android project files...")
-                        val filesMap = ProjectBundleExporter.buildProjectFilesMap(
-                            context = app,
-                            project = project,
-                            config = config,
-                            onLog = ::pushLog
-                        )
-                        GitHubService.buildLocalProjectViaGitHubActions(
-                            context = app,
-                            files = filesMap,
-                            appName = config.appName.ifBlank { project.sourceName.substringBeforeLast('.') },
-                            token = token,
-                            onLog = ::pushLog,
-                            onProgress = ::updateProg
-                        )
-                    }
-
-                    res.onSuccess { apkFile ->
-                        val verification = ApkShareHelper.verifyApkFile(app, apkFile)
-                        val safeAppName = config.appName.ifBlank { apkFile.nameWithoutExtension }
-                        val artifact = BuildArtifact(
-                            filePath = apkFile.absolutePath,
-                            fileName = apkFile.name,
-                            isApk = true,
-                            appName = safeAppName,
-                            packageName = verification.parsedPackageName ?: config.packageName,
-                            versionName = verification.parsedVersionName ?: config.versionName,
-                            engineMode = mode,
-                            verification = verification
-                        )
-                        _uiState.update { it.copy(latestArtifact = artifact) }
-                        finishBuild(project, config, mode, BuildStatus.SUCCESS, "Real signed APK ready", logs)
-                        onCompleteNavigateSuccess()
-                    }.onFailure { err ->
-                        pushLog("> ERROR: ${err.localizedMessage}")
-                        updateProg(1f, "Cloud APK build stopped")
-                        finishBuild(project, config, mode, BuildStatus.FAILED, err.localizedMessage ?: "Cloud build error", logs)
-                    }
-                }
-
                 BuildEngineMode.EXPORT_BUNDLE -> {
                     val res = ProjectBundleExporter.exportAndroidStudioBundle(
                         context = app,
@@ -466,8 +465,6 @@ class BuilderViewModel(application: Application) : AndroidViewModel(application)
                         onProgress = ::updateProg
                     )
                     res.onSuccess { zipFile ->
-                        pushLog("> NOTE: Android SDK/Gradle compilers cannot run offline inside a mobile app.")
-                        pushLog("> Push this ready-to-compile project ZIP to GitHub to auto-build a 100% real signed APK!")
                         val artifact = BuildArtifact(
                             filePath = zipFile.absolutePath,
                             fileName = zipFile.name,
@@ -479,7 +476,7 @@ class BuilderViewModel(application: Application) : AndroidViewModel(application)
                             verification = null
                         )
                         _uiState.update { it.copy(latestArtifact = artifact) }
-                        finishBuild(project, config, mode, BuildStatus.BUNDLE_READY, "Android project bundle ready", logs)
+                        finishBuild(project, config, mode, BuildStatus.BUNDLE_READY, "Source ZIP exported", logs)
                         onCompleteNavigateSuccess()
                     }.onFailure { err ->
                         pushLog("> ERROR: ${err.localizedMessage}")

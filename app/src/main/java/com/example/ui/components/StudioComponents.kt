@@ -7,11 +7,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Article
+import androidx.compose.material.icons.automirrored.filled.Article
+import androidx.compose.material.icons.automirrored.outlined.Article
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.outlined.Article
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Home
@@ -209,7 +209,7 @@ enum class StudioTab(
     HOME("Studio", Icons.Filled.Home, Icons.Outlined.Home, "nav_home"),
     GITHUB("GitHub", Icons.Filled.Code, Icons.Outlined.Code, "nav_github"),
     EXPLORER("Files", Icons.Filled.Folder, Icons.Outlined.Folder, "nav_explorer"),
-    LOGS("Logs", Icons.Filled.Article, Icons.Outlined.Article, "nav_logs")
+    LOGS("Logs", Icons.AutoMirrored.Filled.Article, Icons.AutoMirrored.Outlined.Article, "nav_logs")
 }
 
 @Composable

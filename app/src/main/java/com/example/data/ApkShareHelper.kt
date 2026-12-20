@@ -136,6 +136,23 @@ object ApkShareHelper {
             return
         }
         try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                !context.packageManager.canRequestPackageInstalls()
+            ) {
+                Toast.makeText(
+                    context,
+                    "Allow 'Install unknown apps' for APK Builder Pro, then tap Install again.",
+                    Toast.LENGTH_LONG
+                ).show()
+                val permIntent = Intent(
+                    android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    android.net.Uri.parse("package:${context.packageName}")
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(permIntent)
+                return
+            }
             val uri = FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.fileprovider",
@@ -174,27 +191,48 @@ object ApkShareHelper {
                 file
             )
             val mime = if (isApk) "application/vnd.android.package-archive" else "application/zip"
-            val intent = Intent(Intent.ACTION_SEND).apply {
+            val clipData = android.content.ClipData.newUri(context.contentResolver, file.name, uri)
+            val pm = context.packageManager
+
+            val candidatePackages = when (targetPackage) {
+                WHATSAPP_PACKAGE -> listOf(WHATSAPP_PACKAGE, WHATSAPP_BUSINESS_PACKAGE)
+                TELEGRAM_PACKAGE -> listOf(TELEGRAM_PACKAGE, TELEGRAM_WEB_PACKAGE)
+                null -> emptyList()
+                else -> listOf(targetPackage)
+            }
+
+            val baseIntent = Intent(Intent.ACTION_SEND).apply {
                 type = mime
                 putExtra(Intent.EXTRA_STREAM, uri)
                 putExtra(Intent.EXTRA_SUBJECT, file.name)
+                putExtra(Intent.EXTRA_TEXT, if (isApk) "Install ${file.name}" else file.name)
+                this.clipData = clipData
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                if (targetPackage != null) {
-                    setPackage(targetPackage)
-                }
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
 
-            if (targetPackage != null) {
-                val canHandle = intent.resolveActivity(context.packageManager) != null
-                if (canHandle) {
-                    context.startActivity(intent)
-                } else {
-                    // Graceful fallback to system chooser showing all installed share targets
-                    intent.setPackage(null)
-                    context.startActivity(Intent.createChooser(intent, title))
+            if (candidatePackages.isNotEmpty()) {
+                val resolvedPkg = candidatePackages.firstOrNull { pkg ->
+                    val probe = Intent(baseIntent).setPackage(pkg)
+                    probe.resolveActivity(pm) != null
                 }
+                if (resolvedPkg != null) {
+                    val directIntent = Intent(baseIntent).setPackage(resolvedPkg)
+                    context.startActivity(directIntent)
+                    return
+                }
+                // App not installed -> open chooser gracefully with all available share targets
+                val chooser = Intent.createChooser(baseIntent, title).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(chooser)
             } else {
-                context.startActivity(Intent.createChooser(intent, title))
+                val chooser = Intent.createChooser(baseIntent, title).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(chooser)
             }
         } catch (e: Exception) {
             Toast.makeText(
@@ -214,5 +252,7 @@ object ApkShareHelper {
     }
 
     const val WHATSAPP_PACKAGE = "com.whatsapp"
+    const val WHATSAPP_BUSINESS_PACKAGE = "com.whatsapp.w4b"
     const val TELEGRAM_PACKAGE = "org.telegram.messenger"
+    const val TELEGRAM_WEB_PACKAGE = "org.telegram.messenger.web"
 }

@@ -92,18 +92,14 @@ fun HomeScreen(
     val config = uiState.projectConfig
 
     val engineBadgeText = when (uiState.selectedEngineMode) {
-        BuildEngineMode.GITHUB_ACTIONS -> {
-            if (settings.githubToken.isNotBlank()) "Cloud APK Builder Ready" else "Add GitHub Token for APK"
-        }
+        BuildEngineMode.ON_DEVICE -> "On-Device APK Engine Ready"
         BuildEngineMode.CUSTOM_SERVER -> {
-            if (settings.buildServerUrl.isNotBlank()) "Cloud Server Linked" else "Set Build Server URL"
+            if (settings.buildServerUrl.isNotBlank()) "Build Server Linked" else "Set Build Server URL"
         }
-        BuildEngineMode.EXPORT_BUNDLE -> "Source ZIP Mode (Manual)"
+        BuildEngineMode.EXPORT_BUNDLE -> "Source ZIP Mode"
     }
     val engineBadgeColor = when (uiState.selectedEngineMode) {
-        BuildEngineMode.GITHUB_ACTIONS -> {
-            if (settings.githubToken.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary
-        }
+        BuildEngineMode.ON_DEVICE -> MaterialTheme.colorScheme.primary
         BuildEngineMode.CUSTOM_SERVER -> {
             if (settings.buildServerUrl.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary
         }
@@ -316,7 +312,7 @@ fun HomeScreen(
                         color = Color(0xFFF8FAFC)
                     )
                     Text(
-                        text = "Auto-detects package name & app logo, previews HTML live, connects GitHub repos, and exports real signed APK builds.",
+                        text = "Builds real v1+v2 signed Android APKs directly on your phone from HTML, Web ZIP, or GitHub web repos—no GitHub token needed.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = Color(0xFFCBD5E1)
                     )
@@ -640,9 +636,9 @@ fun HomeScreen(
                         )
                         Text(
                             text = if (user != null) {
-                                "${uiState.githubRepos.size} repositories loaded • Tap to select & build"
+                                "${uiState.githubRepos.size} public repos • Tap to convert directly to APK"
                             } else {
-                                "Browse your repos & trigger real GitHub Actions APK builds"
+                                "Search by username & pick your account (no token needed)"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -667,18 +663,15 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 EngineMiniCard(
-                    title = "GH Cloud APK",
-                    subtitle = if (settings.githubToken.isNotBlank()) "Real APK" else "Add Token",
-                    selected = uiState.selectedEngineMode == BuildEngineMode.GITHUB_ACTIONS,
-                    onClick = {
-                        onSelectEngineMode(BuildEngineMode.GITHUB_ACTIONS)
-                        if (settings.githubToken.isBlank()) onOpenGitHub()
-                    },
+                    title = "On-Device APK",
+                    subtitle = "Direct v2",
+                    selected = uiState.selectedEngineMode == BuildEngineMode.ON_DEVICE,
+                    onClick = { onSelectEngineMode(BuildEngineMode.ON_DEVICE) },
                     modifier = Modifier.weight(1f)
                 )
                 EngineMiniCard(
                     title = "Build Server",
-                    subtitle = if (settings.buildServerUrl.isNotBlank()) "Ready" else "Set URL",
+                    subtitle = if (settings.buildServerUrl.isNotBlank()) "Ready" else "Optional",
                     selected = uiState.selectedEngineMode == BuildEngineMode.CUSTOM_SERVER,
                     onClick = {
                         onSelectEngineMode(BuildEngineMode.CUSTOM_SERVER)
@@ -688,7 +681,7 @@ fun HomeScreen(
                 )
                 EngineMiniCard(
                     title = "Source ZIP",
-                    subtitle = "Manual",
+                    subtitle = "Export",
                     selected = uiState.selectedEngineMode == BuildEngineMode.EXPORT_BUNDLE,
                     onClick = { onSelectEngineMode(BuildEngineMode.EXPORT_BUNDLE) },
                     modifier = Modifier.weight(1f)

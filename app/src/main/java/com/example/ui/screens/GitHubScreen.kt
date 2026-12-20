@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -10,14 +9,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.LinkOff
-import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,12 +24,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.GitHubRepo
+import com.example.data.GitHubUser
 import com.example.data.StudioSettings
 import com.example.ui.components.GradientPrimaryButton
 import com.example.ui.components.StatusPill
@@ -46,7 +43,10 @@ import com.example.viewmodel.BuilderUiState
 fun GitHubScreen(
     uiState: BuilderUiState,
     settings: StudioSettings,
-    onConnect: (String, String) -> Unit,
+    onSearchAccounts: (String) -> Unit,
+    onSelectAccount: (GitHubUser) -> Unit,
+    onAddSelectedAccount: () -> Unit,
+    onRefreshAccount: (String) -> Unit,
     onDisconnect: () -> Unit,
     onQueryChange: (String) -> Unit,
     onSelectRepo: (GitHubRepo) -> Unit,
@@ -55,8 +55,6 @@ fun GitHubScreen(
     onOpenLogs: () -> Unit
 ) {
     var usernameInput by remember(settings.githubUsername) { mutableStateOf(settings.githubUsername) }
-    var tokenInput by remember(settings.githubToken) { mutableStateOf(settings.githubToken) }
-    var showToken by remember { mutableStateOf(false) }
 
     val filteredRepos = remember(uiState.githubRepos, uiState.gitHubRepoQuery) {
         val q = uiState.gitHubRepoQuery.trim().lowercase()
@@ -74,10 +72,10 @@ fun GitHubScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("GitHub Projects", style = MaterialTheme.typography.titleLarge)
+                        Text("GitHub Accounts", style = MaterialTheme.typography.titleLarge)
                         Text(
-                            text = uiState.githubUser?.let { "@${it.login} • ${uiState.githubRepos.size} repos" }
-                                ?: "Connect your profile to build repos",
+                            text = uiState.githubUser?.let { "@${it.login} • ${uiState.githubRepos.size} public repos" }
+                                ?: "Search username & select account (No token needed)",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -86,7 +84,7 @@ fun GitHubScreen(
                 actions = {
                     if (uiState.githubUser != null) {
                         IconButton(
-                            onClick = { onConnect(uiState.githubUser.login, tokenInput) },
+                            onClick = { onRefreshAccount(uiState.githubUser.login) },
                             modifier = Modifier.testTag("github_refresh_button")
                         ) {
                             Icon(Icons.Filled.Refresh, contentDescription = "Refresh Repositories")
@@ -95,7 +93,7 @@ fun GitHubScreen(
                             onClick = onDisconnect,
                             modifier = Modifier.testTag("github_disconnect_button")
                         ) {
-                            Icon(Icons.Filled.LinkOff, contentDescription = "Disconnect GitHub")
+                            Icon(Icons.Filled.LinkOff, contentDescription = "Remove Account")
                         }
                     }
                 },
@@ -128,6 +126,7 @@ fun GitHubScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (uiState.githubUser == null) {
+                // Step 1: Search GitHub Accounts by username (ZERO token required!)
                 item {
                     StudioCard {
                         Row(
@@ -138,61 +137,38 @@ fun GitHubScreen(
                                 modifier = Modifier
                                     .size(48.dp)
                                     .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f)),
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    Icons.Filled.Code,
+                                    Icons.Filled.PersonAdd,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.secondary
+                                    tint = MaterialTheme.colorScheme.primary
                                 )
                             }
                             Column {
-                                Text("Connect GitHub Profile", style = MaterialTheme.typography.titleLarge)
+                                Text("Find GitHub Account", style = MaterialTheme.typography.titleLarge)
                                 Text(
-                                    "Load real repositories and build APKs with GitHub Actions",
+                                    "Enter a username to see matching accounts — no token required.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(16.dp))
+                        Spacer(modifier = Modifier.height(14.dp))
 
                         OutlinedTextField(
                             value = usernameInput,
                             onValueChange = { usernameInput = it },
                             label = { Text("GitHub Username") },
-                            placeholder = { Text("e.g. octocat") },
+                            placeholder = { Text("e.g. shampabarmon") },
+                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                             singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("github_username_input")
-                        )
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        OutlinedTextField(
-                            value = tokenInput,
-                            onValueChange = { tokenInput = it },
-                            label = { Text("Personal Access Token (Optional)") },
-                            placeholder = { Text("ghp_... for private repos & APK builds") },
-                            singleLine = true,
-                            visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
-                            trailingIcon = {
-                                IconButton(onClick = { showToken = !showToken }) {
-                                    Icon(
-                                        imageVector = if (showToken) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                        contentDescription = "Toggle token visibility"
-                                    )
-                                }
-                            },
-                            supportingText = {
-                                Text("GitHub → Settings → Developer settings → Tokens (classic) with 'repo' & 'workflow' scopes to build real signed APKs.")
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("github_token_input")
                         )
 
                         if (uiState.gitHubError != null) {
@@ -204,15 +180,112 @@ fun GitHubScreen(
                             )
                         }
 
-                        Spacer(modifier = Modifier.height(16.dp))
+                        Spacer(modifier = Modifier.height(14.dp))
 
                         GradientPrimaryButton(
-                            text = if (uiState.isLoadingGitHub) "Connecting..." else "Connect & Load Repos",
-                            icon = Icons.Filled.Code,
-                            onClick = { onConnect(usernameInput, tokenInput) },
-                            enabled = !uiState.isLoadingGitHub && (usernameInput.isNotBlank() || tokenInput.isNotBlank()),
+                            text = if (uiState.isSearchingGitHub) "Searching..." else "Search Accounts",
+                            icon = Icons.Filled.Search,
+                            onClick = { onSearchAccounts(usernameInput) },
+                            enabled = !uiState.isSearchingGitHub && usernameInput.isNotBlank(),
                             modifier = Modifier.fillMaxWidth(),
-                            testTag = "github_connect_button"
+                            testTag = "github_search_button"
+                        )
+                    }
+                }
+
+                if (uiState.isSearchingGitHub || uiState.isLoadingGitHub) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(20.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator()
+                        }
+                    }
+                }
+
+                // Step 2: Matching accounts list — tap one to select, then click "Add Account"
+                if (uiState.gitHubSearchResults.isNotEmpty()) {
+                    item {
+                        Text(
+                            text = "Select Your Account (${uiState.gitHubSearchResults.size} found)",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+
+                    items(uiState.gitHubSearchResults, key = { it.login }) { account ->
+                        val isSelected = uiState.selectedSearchAccount?.login == account.login
+                        StudioCard(
+                            onClick = { onSelectAccount(account) },
+                            borderColor = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                            containerColor = if (isSelected) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("account_item_${account.login}")
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                AsyncImage(
+                                    model = account.avatarUrl,
+                                    contentDescription = "${account.login} avatar",
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .border(
+                                            width = if (isSelected) 2.dp else 1.dp,
+                                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                            shape = CircleShape
+                                        ),
+                                    contentScale = ContentScale.Crop
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "@${account.login}",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = account.accountType,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMono),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CheckCircle,
+                                        contentDescription = "Selected account",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                } else {
+                                    StatusPill("Tap", MaterialTheme.colorScheme.secondary)
+                                }
+                            }
+                        }
+                    }
+
+                    // Step 3: Add Account button when user selects one
+                    item {
+                        val chosen = uiState.selectedSearchAccount
+                        GradientPrimaryButton(
+                            text = if (chosen != null) "Add Account (@${chosen.login})" else "Select an Account Above",
+                            icon = Icons.Filled.PersonAdd,
+                            onClick = onAddSelectedAccount,
+                            enabled = chosen != null && !uiState.isLoadingGitHub,
+                            modifier = Modifier.fillMaxWidth(),
+                            testTag = "github_add_account_button"
                         )
                     }
                 }
@@ -261,71 +334,17 @@ fun GitHubScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             StatusPill("${uiState.githubRepos.size} Repos", MaterialTheme.colorScheme.primary)
                             StatusPill("${user.followers} Followers", MaterialTheme.colorScheme.secondary)
-                            if (settings.githubToken.isNotBlank()) {
-                                StatusPill("Token Active", MaterialTheme.colorScheme.primary)
-                            } else {
-                                StatusPill("Token Needed", MaterialTheme.colorScheme.tertiary)
-                            }
+                            StatusPill("On-Device Build", MaterialTheme.colorScheme.primary)
                         }
                     }
                 }
 
-                // Inline Token Prompt when connected by username only (needed for real Cloud APK builds)
-                if (settings.githubToken.isBlank()) {
-                    item {
-                        StudioCard(
-                            borderColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.65f),
-                            containerColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.08f)
-                        ) {
-                            Text(
-                                text = "Add Token to Build Real APKs",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.tertiary
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "GitHub → Settings → Developer settings → Personal access tokens → Tokens (classic) → tick 'repo' and 'workflow'.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
-                            OutlinedTextField(
-                                value = tokenInput,
-                                onValueChange = { tokenInput = it },
-                                label = { Text("GitHub Classic Token (ghp_...)") },
-                                singleLine = true,
-                                visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
-                                trailingIcon = {
-                                    IconButton(onClick = { showToken = !showToken }) {
-                                        Icon(
-                                            imageVector = if (showToken) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                            contentDescription = "Toggle token visibility"
-                                        )
-                                    }
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("github_inline_token_input")
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
-                            GradientPrimaryButton(
-                                text = if (uiState.isLoadingGitHub) "Saving..." else "Save Token & Enable APK Builds",
-                                icon = Icons.Filled.Build,
-                                onClick = { onConnect(uiState.githubUser.login, tokenInput) },
-                                enabled = !uiState.isLoadingGitHub && tokenInput.isNotBlank(),
-                                modifier = Modifier.fillMaxWidth(),
-                                testTag = "github_save_inline_token_button"
-                            )
-                        }
-                    }
-                }
-
-                // Search bar
+                // Search bar for repos
                 item {
                     OutlinedTextField(
                         value = uiState.gitHubRepoQuery,
                         onValueChange = onQueryChange,
-                        placeholder = { Text("Search your repositories...") },
+                        placeholder = { Text("Search repositories...") },
                         leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
@@ -348,7 +367,7 @@ fun GitHubScreen(
                     item {
                         StudioCard {
                             Text(
-                                text = "No repositories match your search.",
+                                text = "No public repositories found.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -368,27 +387,13 @@ fun GitHubScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = repo.name,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                        if (repo.isPrivate) {
-                                            Icon(
-                                                Icons.Filled.Lock,
-                                                contentDescription = "Private Repo",
-                                                tint = MaterialTheme.colorScheme.tertiary,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                        }
-                                    }
+                                    Text(
+                                        text = repo.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                     if (!repo.description.isNullOrBlank()) {
                                         Spacer(modifier = Modifier.height(4.dp))
                                         Text(

@@ -37,7 +37,6 @@ fun BuildScreen(
     uiState: BuilderUiState,
     onNavigateBack: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenGitHub: () -> Unit,
     onSwitchToExportBundle: () -> Unit,
     onRetryBuild: () -> Unit
 ) {
@@ -199,34 +198,36 @@ fun BuildScreen(
                 }
             }
 
-            // Helpful Recovery Actions when build stops or needs GitHub Token / server
+            // Helpful Recovery Actions when a build fails
             if (uiState.buildStatus == BuildStatus.FAILED) {
                 StudioCard(
                     containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
                     borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
                 ) {
                     Text(
-                        text = "Compile Real APK in 1–2 Minutes",
+                        text = "Build Needs Attention",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Connect your GitHub Personal Access Token ('repo' + 'workflow' scopes) so APK Builder Pro can compile your HTML, ZIP, or repo into a real signed .apk using free GitHub Cloud Runners.",
+                        text = "Check the log above. HTML and Web ZIP apps build directly on this phone; pure Kotlin/Gradle Android ZIPs need a Build Server URL or Source ZIP export.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     Button(
-                        onClick = onOpenGitHub,
+                        onClick = onRetryBuild,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
-                            .testTag("build_connect_github_button")
+                            .testTag("build_retry_button")
                     ) {
-                        Text("Connect GitHub Token (Free APK Build)")
+                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Retry APK Build")
                     }
                     Spacer(modifier = Modifier.height(8.dp))
                     Row(
@@ -256,19 +257,6 @@ fun BuildScreen(
                             Icon(Icons.Filled.FolderZip, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Source ZIP", maxLines = 1)
-                        }
-                    }
-                    if (uiState.selectedEngineMode != BuildEngineMode.EXPORT_BUNDLE) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        TextButton(
-                            onClick = onRetryBuild,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                        ) {
-                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Retry Cloud APK Build")
                         }
                     }
                 }

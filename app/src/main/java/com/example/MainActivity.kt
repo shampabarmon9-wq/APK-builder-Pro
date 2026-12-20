@@ -93,18 +93,12 @@ class MainActivity : ComponentActivity() {
                                     onClearProject = { viewModel.clearProject() },
                                     onOpenProjectConfig = { navController.navigate(ProjectConfigRoute) },
                                     onStartConvert = {
-                                        if (uiState.projectConfig.isPackageNameValid ||
-                                            uiState.selectedEngineMode == BuildEngineMode.EXPORT_BUNDLE
-                                        ) {
-                                            navController.navigate(BuildRoute)
-                                            viewModel.startBuild {
-                                                UnityAdsManager.showInterstitialIfReady(this@MainActivity)
-                                                navController.navigate(SuccessRoute) {
-                                                    popUpTo(HomeRoute)
-                                                }
+                                        navController.navigate(BuildRoute)
+                                        viewModel.startBuild {
+                                            UnityAdsManager.showInterstitialIfReady(this@MainActivity)
+                                            navController.navigate(SuccessRoute) {
+                                                popUpTo(HomeRoute)
                                             }
-                                        } else {
-                                            navController.navigate(ProjectConfigRoute)
                                         }
                                     },
                                     onOpenWebPreview = { navController.navigate(WebPreviewRoute) },
@@ -120,7 +114,10 @@ class MainActivity : ComponentActivity() {
                                 GitHubScreen(
                                     uiState = uiState,
                                     settings = settings,
-                                    onConnect = { u, t -> viewModel.connectGitHub(u, t) },
+                                    onSearchAccounts = { viewModel.searchGitHubAccounts(it) },
+                                    onSelectAccount = { viewModel.selectSearchAccount(it) },
+                                    onAddSelectedAccount = { viewModel.addSelectedGitHubAccount() },
+                                    onRefreshAccount = { viewModel.connectGitHubAccount(it) },
                                     onDisconnect = { viewModel.disconnectGitHub() },
                                     onQueryChange = { viewModel.updateGitHubQuery(it) },
                                     onSelectRepo = { repo ->
@@ -172,7 +169,6 @@ class MainActivity : ComponentActivity() {
                                     uiState = uiState,
                                     onNavigateBack = { navController.popBackStack() },
                                     onOpenSettings = { navController.navigate(SettingsRoute) },
-                                    onOpenGitHub = { navigateTop(GitHubRoute) },
                                     onSwitchToExportBundle = {
                                         viewModel.selectEngineMode(BuildEngineMode.EXPORT_BUNDLE)
                                         viewModel.startBuild {

@@ -12,9 +12,9 @@ enum class ProjectSourceType(val label: String) {
 }
 
 enum class BuildEngineMode(val label: String, val subtitle: String) {
-    GITHUB_ACTIONS("Cloud APK Builder (GitHub)", "Compiles HTML, ZIP & repos into real signed APK (1–2 min)"),
-    CUSTOM_SERVER("Custom Build Server", "Upload & compile via your own Gradle API server"),
-    EXPORT_BUNDLE("Export Source ZIP (Manual)", "Save Gradle project ZIP without compiling an APK")
+    ON_DEVICE("On-Device APK Engine", "Builds real signed APK directly on your phone (No GitHub)"),
+    CUSTOM_SERVER("Custom Build Server", "For full Kotlin/Gradle source ZIPs via your own server"),
+    EXPORT_BUNDLE("Export Source ZIP", "Save clean Android project ZIP manually")
 }
 
 enum class BuildStatus {
@@ -91,7 +91,8 @@ data class GitHubUser(
     val bio: String? = null,
     val publicRepos: Int = 0,
     val followers: Int = 0,
-    val htmlUrl: String = ""
+    val htmlUrl: String = "",
+    val accountType: String = "User"
 )
 
 @Serializable
