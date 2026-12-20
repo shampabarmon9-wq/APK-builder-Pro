@@ -10,9 +10,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -36,7 +36,7 @@ import com.example.viewmodel.BuilderUiState
 fun BuildScreen(
     uiState: BuilderUiState,
     onNavigateBack: () -> Unit,
-    onOpenSettings: () -> Unit,
+    onOpenExplorer: () -> Unit,
     onSwitchToExportBundle: () -> Unit,
     onRetryBuild: () -> Unit
 ) {
@@ -212,52 +212,52 @@ fun BuildScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Check the log above. HTML and Web ZIP apps build directly on this phone; pure Kotlin/Gradle Android ZIPs need a Build Server URL or Source ZIP export.",
+                        text = "Check the log above. HTML, Web ZIP, and hybrid Android+Web ZIPs build directly on this phone. Pure Kotlin/Gradle source ZIPs have no HTML files to package on-device—tap View Files to browse code & images or export a clean Source ZIP.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(12.dp))
-                    Button(
-                        onClick = onRetryBuild,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("build_retry_button")
-                    ) {
-                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Retry APK Build")
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        OutlinedButton(
-                            onClick = onOpenSettings,
+                        Button(
+                            onClick = onRetryBuild,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
-                                .testTag("build_open_settings_button")
+                                .testTag("build_retry_button")
                         ) {
-                            Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Server URL", maxLines = 1)
+                            Text("Retry Build", maxLines = 1)
                         }
-                        OutlinedButton(
-                            onClick = onSwitchToExportBundle,
+                        FilledTonalButton(
+                            onClick = onOpenExplorer,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
-                                .testTag("build_export_bundle_button")
+                                .testTag("build_view_files_button")
                         ) {
-                            Icon(Icons.Filled.FolderZip, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Source ZIP", maxLines = 1)
+                            Text("View Files", maxLines = 1)
                         }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onSwitchToExportBundle,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("build_export_bundle_button")
+                    ) {
+                        Icon(Icons.Filled.FolderZip, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Export Source ZIP", maxLines = 1)
                     }
                 }
             }

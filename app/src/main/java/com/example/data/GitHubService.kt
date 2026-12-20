@@ -265,19 +265,27 @@ object GitHubService {
                 client.newCall(buildRequest(url).build()).execute().use { resp ->
                     if (!resp.isSuccessful) return@withContext out
                     val stream = resp.body?.byteStream() ?: return@withContext out
+                    var totalBytes = 0L
+                    val maxTotalBytes = 80L * 1024L * 1024L
                     ZipInputStream(stream.buffered()).use { zis ->
                         var entry = zis.nextEntry
                         while (entry != null) {
                             if (!entry.isDirectory) {
-                                val normalized = entry.name.replace('\\', '/')
+                                val normalized = entry.name.replace('\\', '/').trimStart('/')
                                 val slashIdx = normalized.indexOf('/')
-                                val rel = if (slashIdx >= 0) normalized.substring(slashIdx + 1) else normalized
+                                var rel = if (slashIdx >= 0) normalized.substring(slashIdx + 1) else normalized
+                                while (rel.startsWith("./")) rel = rel.removePrefix("./")
                                 val lower = rel.lowercase()
                                 val skip = lower.startsWith(".git") ||
                                     lower.startsWith("node_modules/") ||
-                                    lower.contains("/node_modules/")
+                                    lower.contains("/node_modules/") ||
+                                    rel.contains("..")
                                 if (rel.isNotBlank() && !skip && isWebAsset(lower)) {
-                                    out[rel] = zis.readBytes()
+                                    val bytes = zis.readBytes()
+                                    if (totalBytes + bytes.size <= maxTotalBytes) {
+                                        totalBytes += bytes.size
+                                        out[rel] = bytes
+                                    }
                                 }
                             }
                             zis.closeEntry()
@@ -291,13 +299,13 @@ object GitHubService {
         }
 
     private fun isWebAsset(lower: String): Boolean {
-        return lower.endsWith(".html") || lower.endsWith(".htm") || lower.endsWith(".css") ||
-            lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".json") ||
-            lower.endsWith(".svg") || lower.endsWith(".png") || lower.endsWith(".jpg") ||
-            lower.endsWith(".jpeg") || lower.endsWith(".gif") || lower.endsWith(".webp") ||
-            lower.endsWith(".ico") || lower.endsWith(".woff") || lower.endsWith(".woff2") ||
-            lower.endsWith(".ttf") || lower.endsWith(".mp3") || lower.endsWith(".mp4") ||
-            lower.endsWith(".ogg") || lower.endsWith(".wasm")
+        return lower.endsWith(".html") || lower.endsWith(".htm") || lower.endsWith(".xhtml") ||
+            lower.endsWith(".css") || lower.endsWith(".js") || lower.endsWith(".mjs") ||
+            lower.endsWith(".json") || lower.endsWith(".svg") || lower.endsWith(".png") ||
+            lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".gif") ||
+            lower.endsWith(".webp") || lower.endsWith(".ico") || lower.endsWith(".woff") ||
+            lower.endsWith(".woff2") || lower.endsWith(".ttf") || lower.endsWith(".mp3") ||
+            lower.endsWith(".mp4") || lower.endsWith(".ogg") || lower.endsWith(".wasm")
     }
 
     private fun fetchFileText(repo: GitHubRepo, path: String): String? {

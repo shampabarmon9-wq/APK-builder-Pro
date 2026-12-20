@@ -17,7 +17,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Warning
@@ -324,29 +323,16 @@ fun ProjectConfigScreen(
 
             // Build Engine Selection
             StudioCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Build Engine",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    TextButton(
-                        onClick = onOpenStudioSettings,
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    ) {
-                        Text("Server URL")
-                    }
-                }
+                Text(
+                    text = "Build Engine",
+                    style = MaterialTheme.typography.titleMedium
+                )
                 Spacer(modifier = Modifier.height(6.dp))
 
                 BuildEngineMode.entries.forEach { mode ->
                     val selected = uiState.selectedEngineMode == mode
                     val icon = when (mode) {
                         BuildEngineMode.ON_DEVICE -> Icons.Filled.Build
-                        BuildEngineMode.CUSTOM_SERVER -> Icons.Filled.CloudUpload
                         BuildEngineMode.EXPORT_BUNDLE -> Icons.Outlined.FolderZip
                     }
                     Surface(
@@ -387,15 +373,6 @@ fun ProjectConfigScreen(
                             RadioButton(selected = selected, onClick = null)
                         }
                     }
-                }
-
-                if (uiState.selectedEngineMode == BuildEngineMode.CUSTOM_SERVER && settings.buildServerUrl.isBlank()) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Tip: Set your Gradle Cloud Build Server URL in Studio Settings for direct APK compilation.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.tertiary
-                    )
                 }
             }
 

@@ -37,8 +37,7 @@ data class BuilderUiState(
     val buildLogs: List<String> = emptyList(),
     val latestArtifact: BuildArtifact? = null,
     val buildHistory: List<BuildLogRecord> = emptyList(),
-    val previewEntryTitle: String? = null,
-    val previewEntryContent: String? = null,
+    val explorerPreview: ExplorerPreview? = null,
     val snackbarMessage: String? = null
 )
 
@@ -73,8 +72,7 @@ class BuilderViewModel(application: Application) : AndroidViewModel(application)
                 it.copy(
                     isInspecting = true,
                     inspectError = null,
-                    previewEntryTitle = null,
-                    previewEntryContent = null
+                    explorerPreview = null
                 )
             }
             try {
@@ -96,11 +94,7 @@ class BuilderViewModel(application: Application) : AndroidViewModel(application)
                     isWebViewWrap = autoWeb,
                     isSaved = false
                 )
-                val preferredEngine = when {
-                    inspected.hasGradleBuild && !inspected.hasIndexHtml && settings.value.buildServerUrl.isNotBlank() ->
-                        BuildEngineMode.CUSTOM_SERVER
-                    else -> BuildEngineMode.ON_DEVICE
-                }
+                val preferredEngine = BuildEngineMode.ON_DEVICE
                 val summaryMsg = buildString {
                     append("Loaded ${inspected.sourceName}")
                     if (!inspected.detectedPackageName.isNullOrBlank()) {
@@ -176,8 +170,7 @@ class BuilderViewModel(application: Application) : AndroidViewModel(application)
             it.copy(
                 inspectedProject = null,
                 projectConfig = ProjectConfig(),
-                previewEntryTitle = null,
-                previewEntryContent = null,
+                explorerPreview = null,
                 buildStatus = BuildStatus.IDLE,
                 buildProgress = 0f,
                 buildLogs = emptyList()
@@ -315,21 +308,16 @@ class BuilderViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun inspectExplorerEntry(entry: ProjectEntry) {
-        val uri = _uiState.value.inspectedProject?.sourceUri ?: return
+        val project = _uiState.value.inspectedProject ?: return
         if (entry.isDirectory) return
         viewModelScope.launch {
-            val text = ProjectInspector.readEntryPreview(getApplication(), uri, entry.path)
-            _uiState.update {
-                it.copy(
-                    previewEntryTitle = entry.name,
-                    previewEntryContent = text
-                )
-            }
+            val preview = ProjectInspector.loadEntryPreview(getApplication(), project, entry)
+            _uiState.update { it.copy(explorerPreview = preview) }
         }
     }
 
     fun dismissExplorerPreview() {
-        _uiState.update { it.copy(previewEntryTitle = null, previewEntryContent = null) }
+        _uiState.update { it.copy(explorerPreview = null) }
     }
 
     fun startBuild(onCompleteNavigateSuccess: () -> Unit) {
@@ -368,7 +356,6 @@ class BuilderViewModel(application: Application) : AndroidViewModel(application)
             pushLog("> App: ${config.appName.ifBlank { "(auto)" }} | Pkg: ${config.packageName.ifBlank { "(auto)" }}")
 
             val app = getApplication<Application>()
-            val currentSettings = settings.value
 
             when (mode) {
                 BuildEngineMode.ON_DEVICE -> {
@@ -418,43 +405,6 @@ class BuilderViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
 
-                BuildEngineMode.CUSTOM_SERVER -> {
-                    if (currentSettings.buildServerUrl.isBlank()) {
-                        pushLog("> ERROR: No Custom Build Server URL configured.")
-                        pushLog("> Add your server URL in Settings, or use the On-Device APK Engine for HTML/Web ZIP apps.")
-                        updateProg(1f, "Build Server URL required")
-                        finishBuild(project, config, mode, BuildStatus.FAILED, "Build Server URL not set", logs)
-                        return@launch
-                    }
-                    val res = ProjectBundleExporter.uploadToBuildServer(
-                        context = app,
-                        serverUrl = currentSettings.buildServerUrl,
-                        project = project,
-                        config = config,
-                        onLog = ::pushLog,
-                        onProgress = ::updateProg
-                    )
-                    res.onSuccess { apkFile ->
-                        val verification = ApkShareHelper.verifyApkFile(app, apkFile)
-                        val artifact = BuildArtifact(
-                            filePath = apkFile.absolutePath,
-                            fileName = apkFile.name,
-                            isApk = true,
-                            appName = config.appName.ifBlank { apkFile.nameWithoutExtension },
-                            packageName = verification.parsedPackageName ?: config.packageName,
-                            versionName = verification.parsedVersionName ?: config.versionName,
-                            engineMode = mode,
-                            verification = verification
-                        )
-                        _uiState.update { it.copy(latestArtifact = artifact) }
-                        finishBuild(project, config, mode, BuildStatus.SUCCESS, "Verified APK ready", logs)
-                        onCompleteNavigateSuccess()
-                    }.onFailure { err ->
-                        pushLog("> ERROR: ${err.localizedMessage}")
-                        updateProg(1f, "Build failed")
-                        finishBuild(project, config, mode, BuildStatus.FAILED, err.localizedMessage ?: "Server build error", logs)
-                    }
-                }
 
                 BuildEngineMode.EXPORT_BUNDLE -> {
                     val res = ProjectBundleExporter.exportAndroidStudioBundle(
@@ -520,17 +470,6 @@ class BuilderViewModel(application: Application) : AndroidViewModel(application)
 
     fun setDarkMode(enabled: Boolean) {
         viewModelScope.launch { prefs.setDarkMode(enabled) }
-    }
-
-    fun saveBuildServerUrl(url: String) {
-        viewModelScope.launch {
-            prefs.saveBuildServerUrl(url)
-            _uiState.update {
-                it.copy(
-                    snackbarMessage = if (url.isBlank()) "Build server URL cleared" else "Build server saved!"
-                )
-            }
-        }
     }
 
     fun savePackagePrefix(prefix: String) {

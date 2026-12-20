@@ -93,16 +93,10 @@ fun HomeScreen(
 
     val engineBadgeText = when (uiState.selectedEngineMode) {
         BuildEngineMode.ON_DEVICE -> "On-Device APK Engine Ready"
-        BuildEngineMode.CUSTOM_SERVER -> {
-            if (settings.buildServerUrl.isNotBlank()) "Build Server Linked" else "Set Build Server URL"
-        }
         BuildEngineMode.EXPORT_BUNDLE -> "Source ZIP Mode"
     }
     val engineBadgeColor = when (uiState.selectedEngineMode) {
         BuildEngineMode.ON_DEVICE -> MaterialTheme.colorScheme.primary
-        BuildEngineMode.CUSTOM_SERVER -> {
-            if (settings.buildServerUrl.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary
-        }
         BuildEngineMode.EXPORT_BUNDLE -> MaterialTheme.colorScheme.secondary
     }
 
@@ -438,6 +432,7 @@ fun HomeScreen(
                             OutlinedButton(
                                 onClick = onOpenProjectConfig,
                                 shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
@@ -448,13 +443,31 @@ fun HomeScreen(
                                     contentDescription = null,
                                     modifier = Modifier.size(16.dp)
                                 )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Logo & Pkg", maxLines = 1)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Settings", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            FilledTonalButton(
+                                onClick = onOpenExplorer,
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("active_view_files_button")
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Code,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Files", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             if (project.previewEntryPath != null) {
                                 FilledTonalButton(
                                     onClick = onOpenWebPreview,
                                     shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 48.dp)
@@ -463,20 +476,10 @@ fun HomeScreen(
                                     Icon(
                                         Icons.Filled.PlayArrow,
                                         contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Live Preview", maxLines = 1)
-                                }
-                            } else {
-                                FilledTonalButton(
-                                    onClick = onOpenExplorer,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                ) {
-                                    Text("View Files", maxLines = 1)
+                                    Text("Preview", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -660,28 +663,18 @@ fun HomeScreen(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 EngineMiniCard(
                     title = "On-Device APK",
-                    subtitle = "Direct v2",
+                    subtitle = "Direct v1+v2 signed",
                     selected = uiState.selectedEngineMode == BuildEngineMode.ON_DEVICE,
                     onClick = { onSelectEngineMode(BuildEngineMode.ON_DEVICE) },
                     modifier = Modifier.weight(1f)
                 )
                 EngineMiniCard(
-                    title = "Build Server",
-                    subtitle = if (settings.buildServerUrl.isNotBlank()) "Ready" else "Optional",
-                    selected = uiState.selectedEngineMode == BuildEngineMode.CUSTOM_SERVER,
-                    onClick = {
-                        onSelectEngineMode(BuildEngineMode.CUSTOM_SERVER)
-                        if (settings.buildServerUrl.isBlank()) onOpenSettings()
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-                EngineMiniCard(
                     title = "Source ZIP",
-                    subtitle = "Export",
+                    subtitle = "Export bundle",
                     selected = uiState.selectedEngineMode == BuildEngineMode.EXPORT_BUNDLE,
                     onClick = { onSelectEngineMode(BuildEngineMode.EXPORT_BUNDLE) },
                     modifier = Modifier.weight(1f)

@@ -12,8 +12,7 @@ enum class ProjectSourceType(val label: String) {
 }
 
 enum class BuildEngineMode(val label: String, val subtitle: String) {
-    ON_DEVICE("On-Device APK Engine", "Builds real signed APK directly on your phone (No GitHub)"),
-    CUSTOM_SERVER("Custom Build Server", "For full Kotlin/Gradle source ZIPs via your own server"),
+    ON_DEVICE("On-Device APK Engine", "Extracts & builds real signed APK directly on your phone"),
     EXPORT_BUNDLE("Export Source ZIP", "Save clean Android project ZIP manually")
 }
 
@@ -33,6 +32,37 @@ data class ProjectEntry(
     val isHighlight: Boolean = false
 )
 
+sealed class ExplorerPreview {
+    abstract val name: String
+    abstract val path: String
+    abstract val sizeBytes: Long
+
+    data class Code(
+        override val name: String,
+        override val path: String,
+        override val sizeBytes: Long,
+        val content: String,
+        val lineCount: Int,
+        val truncated: Boolean
+    ) : ExplorerPreview()
+
+    data class Image(
+        override val name: String,
+        override val path: String,
+        override val sizeBytes: Long,
+        val filePath: String,
+        val widthPx: Int,
+        val heightPx: Int
+    ) : ExplorerPreview()
+
+    data class Binary(
+        override val name: String,
+        override val path: String,
+        override val sizeBytes: Long,
+        val message: String
+    ) : ExplorerPreview()
+}
+
 data class InspectedProject(
     val sourceUri: Uri? = null,
     val sourceName: String = "",
@@ -45,6 +75,7 @@ data class InspectedProject(
     val detectedVersionName: String? = null,
     val detectedVersionCode: String? = null,
     val extractedLogoPath: String? = null,
+    val extractedDirPath: String? = null,
     val previewEntryPath: String? = null,
     val previewDirPath: String? = null,
     val hasAndroidManifest: Boolean = false,

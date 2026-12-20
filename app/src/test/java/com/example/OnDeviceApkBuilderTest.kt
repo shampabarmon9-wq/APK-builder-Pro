@@ -68,4 +68,97 @@ class OnDeviceApkBuilderTest {
 
         assertTrue("Generated APK must be non-empty", outApk.exists() && outApk.length() > 10_000L)
     }
+
+    @Test
+    fun selectsWebRootForWrapperAndRootIndex() {
+        val plan = com.example.builder.OnDeviceApkBuilder.selectWebRootAndFiles(
+            mapOf(
+                "my-site-main/index.html" to "<h1>Home</h1>".toByteArray(),
+                "my-site-main/css/style.css" to "body{}".toByteArray(),
+                "my-site-main/img/logo.png" to byteArrayOf(1, 2, 3)
+            )
+        )
+        org.junit.Assert.assertNotNull(plan)
+        org.junit.Assert.assertEquals("/", plan!!.webRootLabel)
+        org.junit.Assert.assertEquals("index.html", plan.entryFile)
+        org.junit.Assert.assertTrue(plan.files.containsKey("css/style.css"))
+        org.junit.Assert.assertTrue(plan.files.containsKey("img/logo.png"))
+    }
+
+    @Test
+    fun selectsNestedDistFolder() {
+        val plan = com.example.builder.OnDeviceApkBuilder.selectWebRootAndFiles(
+            mapOf(
+                "my-app-main/package.json" to "{}".toByteArray(),
+                "my-app-main/dist/index.html" to "<h1>Dist</h1>".toByteArray(),
+                "my-app-main/dist/assets/app.js" to "console.log(1)".toByteArray(),
+                "my-app-main/dist/assets/pic.png" to byteArrayOf(9, 8, 7)
+            )
+        )
+        org.junit.Assert.assertNotNull(plan)
+        org.junit.Assert.assertEquals("dist", plan!!.webRootLabel)
+        org.junit.Assert.assertEquals("index.html", plan.entryFile)
+        org.junit.Assert.assertTrue(plan.files.containsKey("assets/app.js"))
+        org.junit.Assert.assertTrue(plan.files.containsKey("assets/pic.png"))
+        org.junit.Assert.assertFalse(plan.files.containsKey("package.json"))
+    }
+
+    @Test
+    fun selectsHybridAndroidWebZip() {
+        val plan = com.example.builder.OnDeviceApkBuilder.selectWebRootAndFiles(
+            mapOf(
+                "hybrid-app/build.gradle.kts" to "plugins {}".toByteArray(),
+                "hybrid-app/app/src/main/AndroidManifest.xml" to "<manifest/>".toByteArray(),
+                "hybrid-app/app/src/main/java/Main.kt" to "class Main".toByteArray(),
+                "hybrid-app/app/src/main/assets/www/index.html" to "<h1>Hybrid</h1>".toByteArray(),
+                "hybrid-app/app/src/main/assets/www/app.css" to "h1{}".toByteArray()
+            )
+        )
+        org.junit.Assert.assertNotNull(plan)
+        org.junit.Assert.assertEquals("app/src/main/assets/www", plan!!.webRootLabel)
+        org.junit.Assert.assertEquals("index.html", plan.entryFile)
+        org.junit.Assert.assertTrue(plan.files.containsKey("app.css"))
+    }
+
+    @Test
+    fun selectsNonIndexHtmlInsideSubfolder() {
+        val plan = com.example.builder.OnDeviceApkBuilder.selectWebRootAndFiles(
+            mapOf(
+                "game-pack/README.md" to "Game Pack".toByteArray(),
+                "game-pack/game/start.html" to "<canvas></canvas>".toByteArray(),
+                "game-pack/game/play.js" to "var x=1".toByteArray()
+            )
+        )
+        org.junit.Assert.assertNotNull(plan)
+        org.junit.Assert.assertEquals("game", plan!!.webRootLabel)
+        org.junit.Assert.assertEquals("start.html", plan.entryFile)
+        org.junit.Assert.assertTrue(plan.files.containsKey("play.js"))
+    }
+
+    @Test
+    fun returnsNullForPureGradleProjectWithoutHtml() {
+        val plan = com.example.builder.OnDeviceApkBuilder.selectWebRootAndFiles(
+            mapOf(
+                "apk-builder-pro/build.gradle.kts" to "plugins {}".toByteArray(),
+                "apk-builder-pro/app/src/main/AndroidManifest.xml" to "<manifest/>".toByteArray(),
+                "apk-builder-pro/app/src/main/java/com/example/MainActivity.kt" to "class MainActivity".toByteArray()
+            )
+        )
+        org.junit.Assert.assertNull(plan)
+    }
+
+    @Test
+    fun handlesDotSlashBackslashAndXhtmlInDocsFolder() {
+        val plan = com.example.builder.OnDeviceApkBuilder.selectWebRootAndFiles(
+            mapOf(
+                ".\\my-site\\docs\\index.xhtml" to "<html><body>XHTML</body></html>".toByteArray(),
+                "./my-site/docs/css\\main.css" to "body{}".toByteArray(),
+                "./my-site/README.md" to "readme".toByteArray()
+            )
+        )
+        org.junit.Assert.assertNotNull(plan)
+        org.junit.Assert.assertEquals("docs", plan!!.webRootLabel)
+        org.junit.Assert.assertEquals("index.xhtml", plan.entryFile)
+        org.junit.Assert.assertTrue(plan.files.containsKey("css/main.css"))
+    }
 }

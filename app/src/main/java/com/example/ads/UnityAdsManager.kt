@@ -102,66 +102,77 @@ object UnityAdsManager {
 
         isInitializing = true
         val appContext = context.applicationContext
-        UnityAds.initialize(
-            appContext,
-            GAME_ID,
-            TEST_MODE,
-            object : IUnityAdsInitializationListener {
-                override fun onInitializationComplete() {
-                    Log.d(TAG, "Unity Ads initialized (Game ID: $GAME_ID, testMode=$TEST_MODE)")
-                    isInitializing = false
-                    initRetryCount = 0
-                    _isInitialized.value = true
-                    preloadInterstitial()
-                }
+        try {
+            UnityAds.initialize(
+                appContext,
+                GAME_ID,
+                TEST_MODE,
+                object : IUnityAdsInitializationListener {
+                    override fun onInitializationComplete() {
+                        Log.d(TAG, "Unity Ads initialized (Game ID: $GAME_ID, testMode=$TEST_MODE)")
+                        isInitializing = false
+                        initRetryCount = 0
+                        _isInitialized.value = true
+                        preloadInterstitial()
+                    }
 
-                override fun onInitializationFailed(
-                    error: UnityAds.UnityAdsInitializationError?,
-                    message: String?
-                ) {
-                    Log.w(TAG, "Unity Ads init failed: $error — $message")
-                    isInitializing = false
-                    if (initRetryCount < MAX_LOAD_RETRIES) {
-                        val delay = backoffDelayMs(initRetryCount++)
-                        mainHandler.postDelayed({ initialize(appContext) }, delay)
+                    override fun onInitializationFailed(
+                        error: UnityAds.UnityAdsInitializationError?,
+                        message: String?
+                    ) {
+                        Log.w(TAG, "Unity Ads init failed: $error — $message")
+                        isInitializing = false
+                        if (initRetryCount < MAX_LOAD_RETRIES) {
+                            val delay = backoffDelayMs(initRetryCount++)
+                            mainHandler.postDelayed({ initialize(appContext) }, delay)
+                        }
                     }
                 }
-            }
-        )
+            )
+        } catch (t: Throwable) {
+            isInitializing = false
+            Log.w(TAG, "Unity Ads initialize threw: ${t.localizedMessage}")
+        }
     }
 
     fun preloadInterstitial() {
         if (!_isInitialized.value || isInterstitialLoaded || isInterstitialLoading) return
         isInterstitialLoading = true
-        UnityAds.load(
-            INTERSTITIAL_PLACEMENT_ID,
-            object : IUnityAdsLoadListener {
-                override fun onUnityAdsAdLoaded(placementId: String?) {
-                    Log.d(TAG, "Interstitial loaded: $placementId")
-                    isInterstitialLoading = false
-                    isInterstitialLoaded = true
-                    interstitialRetryCount = 0
-                }
+        try {
+            UnityAds.load(
+                INTERSTITIAL_PLACEMENT_ID,
+                object : IUnityAdsLoadListener {
+                    override fun onUnityAdsAdLoaded(placementId: String?) {
+                        Log.d(TAG, "Interstitial loaded: $placementId")
+                        isInterstitialLoading = false
+                        isInterstitialLoaded = true
+                        interstitialRetryCount = 0
+                    }
 
-                override fun onUnityAdsFailedToLoad(
-                    placementId: String?,
-                    error: UnityAds.UnityAdsLoadError?,
-                    message: String?
-                ) {
-                    isInterstitialLoading = false
-                    isInterstitialLoaded = false
-                    if (error == UnityAds.UnityAdsLoadError.NO_FILL) {
-                        Log.i(TAG, "Interstitial has no ad fill currently ($placementId)")
-                    } else {
-                        Log.w(TAG, "Interstitial load failed: $error — $message")
-                    }
-                    if (interstitialRetryCount < MAX_LOAD_RETRIES) {
-                        val delay = backoffDelayMs(interstitialRetryCount++)
-                        mainHandler.postDelayed({ preloadInterstitial() }, delay)
+                    override fun onUnityAdsFailedToLoad(
+                        placementId: String?,
+                        error: UnityAds.UnityAdsLoadError?,
+                        message: String?
+                    ) {
+                        isInterstitialLoading = false
+                        isInterstitialLoaded = false
+                        if (error == UnityAds.UnityAdsLoadError.NO_FILL) {
+                            Log.i(TAG, "Interstitial has no ad fill currently ($placementId)")
+                        } else {
+                            Log.w(TAG, "Interstitial load failed: $error — $message")
+                        }
+                        if (interstitialRetryCount < MAX_LOAD_RETRIES) {
+                            val delay = backoffDelayMs(interstitialRetryCount++)
+                            mainHandler.postDelayed({ preloadInterstitial() }, delay)
+                        }
                     }
                 }
-            }
-        )
+            )
+        } catch (t: Throwable) {
+            isInterstitialLoading = false
+            isInterstitialLoaded = false
+            Log.w(TAG, "Interstitial load threw: ${t.localizedMessage}")
+        }
     }
 
     fun showInterstitialIfReady(activity: Activity?, ignoreCooldown: Boolean = false): Boolean {
@@ -179,46 +190,54 @@ object UnityAdsManager {
         }
 
         isInterstitialShowing = true
-        UnityAds.show(
-            activity,
-            INTERSTITIAL_PLACEMENT_ID,
-            UnityAdsShowOptions(),
-            object : IUnityAdsShowListener {
-                override fun onUnityAdsShowFailure(
-                    placementId: String?,
-                    error: UnityAds.UnityAdsShowError?,
-                    message: String?
-                ) {
-                    Log.w(TAG, "Interstitial show failed: $error — $message")
-                    isInterstitialShowing = false
-                    isInterstitialLoaded = false
-                    interstitialRetryCount = 0
-                    preloadInterstitial()
-                }
+        return try {
+            UnityAds.show(
+                activity,
+                INTERSTITIAL_PLACEMENT_ID,
+                UnityAdsShowOptions(),
+                object : IUnityAdsShowListener {
+                    override fun onUnityAdsShowFailure(
+                        placementId: String?,
+                        error: UnityAds.UnityAdsShowError?,
+                        message: String?
+                    ) {
+                        Log.w(TAG, "Interstitial show failed: $error — $message")
+                        isInterstitialShowing = false
+                        isInterstitialLoaded = false
+                        interstitialRetryCount = 0
+                        preloadInterstitial()
+                    }
 
-                override fun onUnityAdsShowStart(placementId: String?) {
-                    Log.d(TAG, "Interstitial started: $placementId")
-                    lastInterstitialShownAt = System.currentTimeMillis()
-                }
+                    override fun onUnityAdsShowStart(placementId: String?) {
+                        Log.d(TAG, "Interstitial started: $placementId")
+                        lastInterstitialShownAt = System.currentTimeMillis()
+                    }
 
-                override fun onUnityAdsShowClick(placementId: String?) {
-                    Log.d(TAG, "Interstitial clicked: $placementId")
-                }
+                    override fun onUnityAdsShowClick(placementId: String?) {
+                        Log.d(TAG, "Interstitial clicked: $placementId")
+                    }
 
-                override fun onUnityAdsShowComplete(
-                    placementId: String?,
-                    state: UnityAds.UnityAdsShowCompletionState?
-                ) {
-                    Log.d(TAG, "Interstitial complete: $state")
-                    isInterstitialShowing = false
-                    isInterstitialLoaded = false
-                    interstitialRetryCount = 0
-                    lastInterstitialShownAt = System.currentTimeMillis()
-                    preloadInterstitial()
+                    override fun onUnityAdsShowComplete(
+                        placementId: String?,
+                        state: UnityAds.UnityAdsShowCompletionState?
+                    ) {
+                        Log.d(TAG, "Interstitial complete: $state")
+                        isInterstitialShowing = false
+                        isInterstitialLoaded = false
+                        interstitialRetryCount = 0
+                        lastInterstitialShownAt = System.currentTimeMillis()
+                        preloadInterstitial()
+                    }
                 }
-            }
-        )
-        return true
+            )
+            true
+        } catch (t: Throwable) {
+            isInterstitialShowing = false
+            isInterstitialLoaded = false
+            Log.w(TAG, "Interstitial show threw: ${t.localizedMessage}")
+            preloadInterstitial()
+            false
+        }
     }
 }
 

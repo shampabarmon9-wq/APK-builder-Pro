@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
@@ -8,14 +9,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 
 object ProjectInspector {
 
-    private const val MAX_PREVIEW_BYTES = 64 * 1024 // 64 KB text preview cap
-    private const val MAX_EXTRACT_TOTAL_BYTES = 50L * 1024L * 1024L // 50 MB zip extraction cap
-    private const val MAX_ENTRIES = 1200
+    private const val MAX_PREVIEW_BYTES = 256 * 1024 // 256 KB text/code preview cap
+    private const val MAX_EXTRACT_TOTAL_BYTES = 80L * 1024L * 1024L // 80 MB zip extraction cap
+    private const val MAX_ENTRIES = 2500
 
     private val APP_ID_REGEX = Regex("""applicationId\s*[=:]?\s*["']([a-zA-Z0-9_.]+)["']""")
     private val NAMESPACE_REGEX = Regex("""namespace\s*[=:]?\s*["']([a-zA-Z0-9_.]+)["']""")
@@ -64,7 +67,14 @@ object ProjectInspector {
                 warnings = listOf("Unable to read selected HTML file.")
             )
 
-        val html = rawBytes.toString(Charsets.UTF_8)
+        val extractedDir = File(context.cacheDir, "extracted_project").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]+"), "_").ifBlank { "index.html" }
+        val savedOriginal = File(extractedDir, safeName)
+        savedOriginal.writeBytes(rawBytes)
+
         val previewDir = File(context.cacheDir, "web_preview").apply {
             deleteRecursively()
             mkdirs()
@@ -72,6 +82,7 @@ object ProjectInspector {
         val outHtml = File(previewDir, "index.html")
         outHtml.writeBytes(rawBytes)
 
+        val html = rawBytes.toString(Charsets.UTF_8)
         val title = HTML_META_APP_REGEX.find(html)?.groupValues?.get(1)?.trim()
             ?: HTML_TITLE_REGEX.find(html)?.groupValues?.get(1)?.replace(Regex("\\s+"), " ")?.trim()
             ?: fileName.substringBeforeLast('.').replace('_', ' ').replace('-', ' ')
@@ -91,7 +102,7 @@ object ProjectInspector {
             totalSizeBytes = rawBytes.size.toLong(),
             entries = listOf(
                 ProjectEntry(
-                    path = fileName,
+                    path = safeName,
                     name = fileName,
                     isDirectory = false,
                     sizeBytes = rawBytes.size.toLong(),
@@ -103,6 +114,7 @@ object ProjectInspector {
             detectedVersionName = "1.0.0",
             detectedVersionCode = "1",
             extractedLogoPath = extractedLogo,
+            extractedDirPath = extractedDir.absolutePath,
             previewEntryPath = outHtml.absolutePath,
             previewDirPath = previewDir.absolutePath,
             hasIndexHtml = true,
@@ -112,20 +124,20 @@ object ProjectInspector {
 
     private fun inspectZipUri(context: Context, uri: Uri, fileName: String): InspectedProject {
         val entries = mutableListOf<ProjectEntry>()
-        val fileBytesByPath = LinkedHashMap<String, ByteArray>()
         var totalSize = 0L
         var extractedSize = 0L
         var hasManifest = false
         var hasGradle = false
-        var hasIndexHtml = false
+        var hasAnyHtml = false
         var hasWorkflow = false
-        var detectedPackage: String? = null
+        var detectedAppId: String? = null
+        var detectedManifestPkg: String? = null
         var detectedNamespace: String? = null
         var detectedAppName: String? = null
         var detectedVersionName: String? = null
         var detectedVersionCode: String? = null
 
-        val previewDir = File(context.cacheDir, "web_preview").apply {
+        val extractedDir = File(context.cacheDir, "extracted_project").apply {
             deleteRecursively()
             mkdirs()
         }
@@ -133,226 +145,290 @@ object ProjectInspector {
             deleteRecursively()
             mkdirs()
         }
-        var bestLogoCandidate: Pair<Int, File>? = null
-        val previewFiles = mutableListOf<File>()
+        val previewDir = File(context.cacheDir, "web_preview").apply {
+            deleteRecursively()
+            mkdirs()
+        }
 
-        val stream = context.contentResolver.openInputStream(uri)
-            ?: return InspectedProject(
+        // First copy uploaded ZIP locally so temporary content:// URI expiry can never break builds or previews.
+        val cachedArchive = File(context.cacheDir, "current_project.zip")
+        val copiedOk = try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(cachedArchive).use { output ->
+                    input.copyTo(output)
+                }
+            } != null && cachedArchive.exists() && cachedArchive.length() > 0L
+        } catch (_: Exception) {
+            false
+        }
+
+        if (!copiedOk) {
+            return InspectedProject(
                 sourceUri = uri,
                 sourceName = fileName,
                 sourceType = ProjectSourceType.UNKNOWN,
-                warnings = listOf("Unable to open selected ZIP archive.")
+                warnings = listOf("Unable to read selected ZIP archive. Please pick the file again.")
             )
-
-        // Also cache a local copy of the uploaded zip for server uploads/bundle exports
-        val cachedArchive = File(context.cacheDir, "current_project.zip")
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            FileOutputStream(cachedArchive).use { output ->
-                input.copyTo(output)
-            }
         }
 
+        var bestLogoCandidate: Pair<Int, File>? = null
+        val previewHtmlCandidates = mutableListOf<File>()
         val warnings = mutableListOf<String>()
+        val extractedRootPrefix = extractedDir.canonicalPath + File.separator
+        val tmp = ByteArray(8192)
+        var count = 0
 
-        try {
-            ZipInputStream(stream.buffered()).use { zis ->
-                var entry = zis.nextEntry
-                var count = 0
-                while (entry != null && count < MAX_ENTRIES) {
-                    val rawPath = entry.name.replace('\\', '/').trimStart('/')
-                    if (rawPath.isNotEmpty() && !rawPath.contains("..")) {
-                        val isDir = entry.isDirectory
-                        val name = rawPath.trimEnd('/').substringAfterLast('/')
-                        val lower = rawPath.lowercase()
-                        val isHighlight = lower.endsWith("androidmanifest.xml") ||
-                            lower.endsWith("build.gradle") ||
-                            lower.endsWith("build.gradle.kts") ||
-                            lower.endsWith("index.html") ||
-                            lower.endsWith("package.json") ||
-                            lower.endsWith("pubspec.yaml") ||
-                            lower.endsWith("build-apk.yml")
+        fun processZipEntry(
+            rawEntryName: String,
+            isDir: Boolean,
+            reportedSize: Long,
+            openBytes: () -> java.io.InputStream
+        ) {
+            if (count >= MAX_ENTRIES) return
+            val rawPath = normalizeZipPath(rawEntryName)
+            val lower = rawPath.lowercase()
+            val shouldSkip = rawPath.isEmpty() ||
+                rawPath.contains("..") ||
+                lower.startsWith("__macosx/") ||
+                lower.startsWith(".git/") ||
+                lower.contains("/.git/") ||
+                lower.endsWith(".ds_store")
+            if (shouldSkip) return
 
-                        var readBytes: ByteArray? = null
-                        if (!isDir) {
-                            val wantsReadText = lower.endsWith("androidmanifest.xml") ||
-                                lower.endsWith("build.gradle") ||
-                                lower.endsWith("build.gradle.kts") ||
-                                lower.endsWith("strings.xml") ||
-                                lower.endsWith("package.json") ||
-                                lower.endsWith("pubspec.yaml") ||
-                                lower.endsWith("index.html")
+            val name = rawPath.trimEnd('/').substringAfterLast('/')
+            val isHtmlFile = lower.endsWith(".html") || lower.endsWith(".htm") || lower.endsWith(".xhtml")
+            val isHighlight = lower.endsWith("androidmanifest.xml") ||
+                lower.endsWith("build.gradle") ||
+                lower.endsWith("build.gradle.kts") ||
+                isHtmlFile ||
+                lower.endsWith("package.json") ||
+                lower.endsWith("pubspec.yaml") ||
+                lower.endsWith("build-apk.yml")
 
-                            val logoScore = scoreLogoCandidate(lower)
-                            val wantsExtractWeb = isWebAsset(lower)
+            if (!isDir) {
+                val targetFile = File(extractedDir, rawPath)
+                val safePath = runCatching { targetFile.canonicalPath.startsWith(extractedRootPrefix) }.getOrDefault(false)
+                var writtenBytes = 0L
 
-                            if (wantsReadText || logoScore > 0 || wantsExtractWeb) {
-                                val buffer = ByteArrayOutputStream()
-                                val tmp = ByteArray(8192)
+                if (safePath && extractedSize < MAX_EXTRACT_TOTAL_BYTES) {
+                    runCatching {
+                        targetFile.parentFile?.mkdirs()
+                        openBytes().use { input ->
+                            FileOutputStream(targetFile).use { fos ->
                                 var n: Int
-                                var entryBytes = 0L
-                                while (zis.read(tmp).also { n = it } != -1) {
-                                    entryBytes += n
-                                    if (extractedSize + entryBytes <= MAX_EXTRACT_TOTAL_BYTES) {
-                                        buffer.write(tmp, 0, n)
-                                    } else {
+                                while (input.read(tmp).also { n = it } != -1) {
+                                    if (extractedSize + writtenBytes + n > MAX_EXTRACT_TOTAL_BYTES) {
+                                        warnings.add("Archive reached 80 MB extraction limit; some large files were skipped.")
                                         break
                                     }
-                                }
-                                extractedSize += entryBytes
-                                readBytes = buffer.toByteArray()
-                                totalSize += readBytes.size
-                                entries.add(
-                                    ProjectEntry(
-                                        path = rawPath,
-                                        name = name,
-                                        isDirectory = false,
-                                        sizeBytes = readBytes.size.toLong(),
-                                        isHighlight = isHighlight
-                                    )
-                                )
-                            } else {
-                                val reportedSize = entry.size.coerceAtLeast(0L)
-                                totalSize += reportedSize
-                                entries.add(
-                                    ProjectEntry(
-                                        path = rawPath,
-                                        name = name,
-                                        isDirectory = false,
-                                        sizeBytes = reportedSize,
-                                        isHighlight = isHighlight
-                                    )
-                                )
-                            }
-
-                            if (lower.endsWith("androidmanifest.xml") && !lower.contains("build/")) {
-                                hasManifest = true
-                                readBytes?.toString(Charsets.UTF_8)?.let { text ->
-                                    if (detectedPackage == null) {
-                                        detectedPackage = MANIFEST_PKG_REGEX.find(text)?.groupValues?.get(1)
-                                    }
+                                    fos.write(tmp, 0, n)
+                                    writtenBytes += n
                                 }
                             }
-                            if ((lower.endsWith("build.gradle") || lower.endsWith("build.gradle.kts")) &&
-                                !lower.contains("build/")
-                            ) {
-                                hasGradle = true
-                                readBytes?.toString(Charsets.UTF_8)?.let { text ->
-                                    if (detectedPackage == null) {
-                                        detectedPackage = APP_ID_REGEX.find(text)?.groupValues?.get(1)
-                                    }
-                                    if (detectedNamespace == null) {
-                                        detectedNamespace = NAMESPACE_REGEX.find(text)?.groupValues?.get(1)
-                                    }
-                                    if (detectedVersionName == null) {
-                                        detectedVersionName = VERSION_NAME_REGEX.find(text)?.groupValues?.get(1)
-                                    }
-                                    if (detectedVersionCode == null) {
-                                        detectedVersionCode = VERSION_CODE_REGEX.find(text)?.groupValues?.get(1)
-                                    }
-                                }
-                            }
-                            if (lower.endsWith("values/strings.xml") && detectedAppName == null) {
-                                readBytes?.toString(Charsets.UTF_8)?.let { text ->
-                                    detectedAppName = STRINGS_APP_NAME_REGEX.find(text)?.groupValues?.get(1)?.trim()
-                                }
-                            }
-                            if (lower.endsWith("index.html")) {
-                                hasIndexHtml = true
-                                readBytes?.toString(Charsets.UTF_8)?.let { text ->
-                                    if (detectedAppName == null) {
-                                        detectedAppName = HTML_META_APP_REGEX.find(text)?.groupValues?.get(1)?.trim()
-                                            ?: HTML_TITLE_REGEX.find(text)?.groupValues?.get(1)
-                                                ?.replace(Regex("\\s+"), " ")?.trim()
-                                    }
-                                    if (bestLogoCandidate == null) {
-                                        extractDataUriIcon(context, text)?.let { path ->
-                                            bestLogoCandidate = 40 to File(path)
-                                        }
-                                    }
-                                }
-                            }
-                            if (lower.endsWith("package.json")) {
-                                readBytes?.toString(Charsets.UTF_8)?.let { text ->
-                                    if (detectedAppName == null) {
-                                        detectedAppName = PKG_JSON_NAME_REGEX.find(text)?.groupValues?.get(1)
-                                    }
-                                    if (detectedVersionName == null) {
-                                        detectedVersionName = PKG_JSON_VERSION_REGEX.find(text)?.groupValues?.get(1)
-                                    }
-                                }
-                            }
-                            if (lower.endsWith("pubspec.yaml")) {
-                                readBytes?.toString(Charsets.UTF_8)?.let { text ->
-                                    if (detectedAppName == null) {
-                                        detectedAppName = PUBSPEC_NAME_REGEX.find(text)?.groupValues?.get(1)
-                                    }
-                                    PUBSPEC_VERSION_REGEX.find(text)?.let { match ->
-                                        if (detectedVersionName == null) detectedVersionName = match.groupValues[1]
-                                        if (detectedVersionCode == null && match.groupValues.size > 2) {
-                                            detectedVersionCode = match.groupValues[2].ifBlank { null }
-                                        }
-                                    }
-                                }
-                            }
-                            if (lower.contains(".github/workflows/") && (lower.endsWith(".yml") || lower.endsWith(".yaml"))) {
-                                hasWorkflow = true
-                            }
-
-                            if (logoScore > 0 && readBytes != null && readBytes.size > 128) {
-                                val currentBest = bestLogoCandidate?.first ?: 0
-                                if (logoScore > currentBest) {
-                                    val ext = name.substringAfterLast('.', "png")
-                                    val logoFile = File(logosDir, "extracted_logo.$ext")
-                                    logoFile.writeBytes(readBytes)
-                                    bestLogoCandidate = logoScore to logoFile
-                                }
-                            }
-
-                            if (wantsExtractWeb && readBytes != null) {
-                                val safeOut = File(previewDir, rawPath)
-                                if (safeOut.canonicalPath.startsWith(previewDir.canonicalPath)) {
-                                    safeOut.parentFile?.mkdirs()
-                                    safeOut.writeBytes(readBytes)
-                                    if (name.equals("index.html", ignoreCase = true)) {
-                                        previewFiles.add(safeOut)
-                                    }
-                                }
-                            }
-
-                            if (wantsReadText && readBytes != null && readBytes.size <= MAX_PREVIEW_BYTES) {
-                                fileBytesByPath[rawPath] = readBytes
-                            }
-                        } else {
-                            entries.add(
-                                ProjectEntry(
-                                    path = rawPath,
-                                    name = name,
-                                    isDirectory = true,
-                                    sizeBytes = 0L,
-                                    isHighlight = false
-                                )
-                            )
                         }
-                        count++
+                    }.onFailure { err ->
+                        warnings.add("Skipped '$name': ${err.localizedMessage}")
                     }
-                    zis.closeEntry()
-                    entry = zis.nextEntry
+                    extractedSize += writtenBytes
+                    totalSize += writtenBytes
+                } else {
+                    writtenBytes = reportedSize.coerceAtLeast(0L)
+                    totalSize += writtenBytes
                 }
+
+                entries.add(
+                    ProjectEntry(
+                        path = rawPath,
+                        name = name,
+                        isDirectory = false,
+                        sizeBytes = writtenBytes,
+                        isHighlight = isHighlight
+                    )
+                )
+
+                val fileReady = safePath && targetFile.exists() && targetFile.length() > 0L
+
+                if (fileReady && writtenBytes <= 512 * 1024) {
+                    when {
+                        lower.endsWith("androidmanifest.xml") && !lower.contains("/build/") -> {
+                            hasManifest = true
+                            val text = runCatching { targetFile.readText(Charsets.UTF_8) }.getOrNull()
+                            if (text != null && detectedManifestPkg == null) {
+                                detectedManifestPkg = MANIFEST_PKG_REGEX.find(text)?.groupValues?.get(1)
+                            }
+                        }
+                        (lower.endsWith("build.gradle") || lower.endsWith("build.gradle.kts")) &&
+                            !lower.contains("/build/") -> {
+                            hasGradle = true
+                            val text = runCatching { targetFile.readText(Charsets.UTF_8) }.getOrNull()
+                            if (text != null) {
+                                if (detectedAppId == null) {
+                                    detectedAppId = APP_ID_REGEX.find(text)?.groupValues?.get(1)
+                                }
+                                if (detectedNamespace == null) {
+                                    detectedNamespace = NAMESPACE_REGEX.find(text)?.groupValues?.get(1)
+                                }
+                                if (detectedVersionName == null) {
+                                    detectedVersionName = VERSION_NAME_REGEX.find(text)?.groupValues?.get(1)
+                                }
+                                if (detectedVersionCode == null) {
+                                    detectedVersionCode = VERSION_CODE_REGEX.find(text)?.groupValues?.get(1)
+                                }
+                            }
+                        }
+                        lower.endsWith("values/strings.xml") && detectedAppName == null -> {
+                            val text = runCatching { targetFile.readText(Charsets.UTF_8) }.getOrNull()
+                            if (text != null) {
+                                detectedAppName = STRINGS_APP_NAME_REGEX.find(text)?.groupValues?.get(1)?.trim()
+                            }
+                        }
+                        lower.endsWith("package.json") -> {
+                            val text = runCatching { targetFile.readText(Charsets.UTF_8) }.getOrNull()
+                            if (text != null) {
+                                if (detectedAppName == null) {
+                                    detectedAppName = PKG_JSON_NAME_REGEX.find(text)?.groupValues?.get(1)
+                                }
+                                if (detectedVersionName == null) {
+                                    detectedVersionName = PKG_JSON_VERSION_REGEX.find(text)?.groupValues?.get(1)
+                                }
+                            }
+                        }
+                        lower.endsWith("pubspec.yaml") -> {
+                            val text = runCatching { targetFile.readText(Charsets.UTF_8) }.getOrNull()
+                            if (text != null) {
+                                if (detectedAppName == null) {
+                                    detectedAppName = PUBSPEC_NAME_REGEX.find(text)?.groupValues?.get(1)
+                                }
+                                PUBSPEC_VERSION_REGEX.find(text)?.let { match ->
+                                    if (detectedVersionName == null) detectedVersionName = match.groupValues[1]
+                                    if (detectedVersionCode == null && match.groupValues.size > 2) {
+                                        detectedVersionCode = match.groupValues[2].ifBlank { null }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    if (lower.endsWith("androidmanifest.xml") && !lower.contains("/build/")) hasManifest = true
+                    if ((lower.endsWith("build.gradle") || lower.endsWith("build.gradle.kts")) && !lower.contains("/build/")) hasGradle = true
+                }
+
+                if (isHtmlFile && !lower.contains("/node_modules/") && !lower.contains("/build/")) {
+                    hasAnyHtml = true
+                    if (fileReady) {
+                        previewHtmlCandidates.add(targetFile)
+                        if (writtenBytes <= 512 * 1024 && (detectedAppName == null || bestLogoCandidate == null)) {
+                            val text = runCatching { targetFile.readText(Charsets.UTF_8) }.getOrNull()
+                            if (text != null) {
+                                if (detectedAppName == null) {
+                                    detectedAppName = HTML_META_APP_REGEX.find(text)?.groupValues?.get(1)?.trim()
+                                        ?: HTML_TITLE_REGEX.find(text)?.groupValues?.get(1)
+                                            ?.replace(Regex("\\s+"), " ")?.trim()
+                                }
+                                if (bestLogoCandidate == null) {
+                                    extractDataUriIcon(context, text)?.let { path ->
+                                        bestLogoCandidate = 40 to File(path)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (lower.contains(".github/workflows/") && (lower.endsWith(".yml") || lower.endsWith(".yaml"))) {
+                    hasWorkflow = true
+                }
+
+                val logoScore = scoreLogoCandidate(lower)
+                if (logoScore > 0 && fileReady && writtenBytes > 128) {
+                    val currentBest = bestLogoCandidate?.first ?: 0
+                    if (logoScore > currentBest) {
+                        val ext = name.substringAfterLast('.', "png")
+                        val logoFile = File(logosDir, "extracted_logo.$ext")
+                        runCatching {
+                            targetFile.copyTo(logoFile, overwrite = true)
+                            bestLogoCandidate = logoScore to logoFile
+                        }
+                    }
+                }
+            } else {
+                entries.add(
+                    ProjectEntry(
+                        path = rawPath,
+                        name = name,
+                        isDirectory = true,
+                        sizeBytes = 0L,
+                        isHighlight = false
+                    )
+                )
             }
-        } catch (e: Exception) {
-            warnings.add("Archive inspection note: ${e.localizedMessage}")
+            count++
         }
 
-        val finalPkg = detectedPackage ?: detectedNamespace
+        // Prefer ZipFile (reads Central Directory reliably on Android/Windows/ZArchiver/GitHub ZIPs)
+        val zipFileOk = runCatching {
+            ZipFile(cachedArchive).use { zip ->
+                val enumEntries = zip.entries()
+                while (enumEntries.hasMoreElements() && count < MAX_ENTRIES) {
+                    val entry = enumEntries.nextElement()
+                    processZipEntry(entry.name, entry.isDirectory, entry.size) {
+                        zip.getInputStream(entry)
+                    }
+                }
+            }
+        }.isSuccess
+
+        // Fallback to streaming ZipInputStream if Central Directory failed
+        if (!zipFileOk || entries.isEmpty()) {
+            try {
+                entries.clear()
+                count = 0
+                totalSize = 0L
+                extractedSize = 0L
+                previewHtmlCandidates.clear()
+                ZipInputStream(FileInputStream(cachedArchive).buffered()).use { zis ->
+                    var entry = zis.nextEntry
+                    while (entry != null && count < MAX_ENTRIES) {
+                        val cur = entry
+                        processZipEntry(cur.name, cur.isDirectory, cur.size) {
+                            object : java.io.FilterInputStream(zis) {
+                                override fun close() {
+                                    // Keep outer ZipInputStream open for subsequent entries
+                                }
+                            }
+                        }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
+                    }
+                }
+            } catch (e: Exception) {
+                warnings.add("Archive inspection note: ${e.localizedMessage}")
+            }
+        }
+
+        // Prioritize applicationId from build.gradle over AndroidManifest package and namespace
+        val finalPkg = detectedAppId ?: detectedManifestPkg ?: detectedNamespace
         val sourceType = when {
+            hasAnyHtml && !(hasManifest && hasGradle && previewHtmlCandidates.none { it.name.equals("index.html", true) }) ->
+                if (hasManifest || hasGradle) ProjectSourceType.ZIP_ANDROID else ProjectSourceType.ZIP_WEB
             hasManifest || hasGradle -> ProjectSourceType.ZIP_ANDROID
-            hasIndexHtml -> ProjectSourceType.ZIP_WEB
+            hasAnyHtml -> ProjectSourceType.ZIP_WEB
             else -> ProjectSourceType.UNKNOWN
         }
 
-        val bestPreviewHtml = previewFiles.minByOrNull { it.absolutePath.length }?.absolutePath
+        val bestPreviewHtml = previewHtmlCandidates.minWithOrNull(
+            compareBy<File>(
+                {
+                    val n = it.name.lowercase()
+                    n != "index.html" && n != "index.htm"
+                },
+                { it.absolutePath.count { ch -> ch == '/' } },
+                { it.absolutePath.length }
+            )
+        )?.absolutePath
+
         if (sourceType == ProjectSourceType.UNKNOWN) {
-            warnings.add("Could not detect AndroidManifest.xml, build.gradle, or index.html inside this ZIP.")
+            warnings.add("Could not detect AndroidManifest.xml, build.gradle, or any HTML file inside this ZIP.")
         }
         if (finalPkg == null) {
             warnings.add("No package name found inside project. Please set one in Project Settings.")
@@ -367,58 +443,211 @@ object ProjectInspector {
             sourceType = sourceType,
             totalFiles = entries.count { !it.isDirectory },
             totalSizeBytes = totalSize,
-            entries = entries.sortedWith(compareByDescending<ProjectEntry> { it.isHighlight }.thenBy { it.path }),
+            entries = entries.sortedWith(
+                compareByDescending<ProjectEntry> { it.isHighlight }
+                    .thenBy { it.isDirectory }
+                    .thenBy { it.path.lowercase() }
+            ),
             detectedAppName = detectedAppName?.ifBlank { null },
             detectedPackageName = finalPkg,
             detectedVersionName = detectedVersionName,
             detectedVersionCode = detectedVersionCode,
             extractedLogoPath = bestLogoCandidate?.second?.absolutePath,
+            extractedDirPath = extractedDir.absolutePath,
             previewEntryPath = bestPreviewHtml,
-            previewDirPath = if (bestPreviewHtml != null) File(bestPreviewHtml).parent else previewDir.absolutePath,
+            previewDirPath = bestPreviewHtml?.let { File(it).parent } ?: previewDir.absolutePath,
             hasAndroidManifest = hasManifest,
             hasGradleBuild = hasGradle,
-            hasIndexHtml = hasIndexHtml,
+            hasIndexHtml = hasAnyHtml,
             hasGitHubWorkflow = hasWorkflow,
             warnings = warnings
         )
     }
 
-    suspend fun readEntryPreview(context: Context, uri: Uri, entryPath: String): String =
-        withContext(Dispatchers.IO) {
-            try {
-                if (entryPath.lowercase().endsWith(".html") || entryPath.lowercase().endsWith(".htm")) {
-                    val fileName = getDisplayName(context, uri)
-                    if (fileName == entryPath) {
-                        return@withContext context.contentResolver.openInputStream(uri)?.use {
-                            val bytes = it.readBytes()
-                            bytes.take(MAX_PREVIEW_BYTES).toByteArray().toString(Charsets.UTF_8)
-                        } ?: "Unable to read file."
+    /**
+     * Loads a rich preview (Code/Text, real Image with dimensions, or Binary info)
+     * directly from the extracted local workspace (falling back to cached ZIP / URI).
+     */
+    suspend fun loadEntryPreview(
+        context: Context,
+        project: InspectedProject,
+        entry: ProjectEntry
+    ): ExplorerPreview = withContext(Dispatchers.IO) {
+        val lower = entry.name.lowercase()
+        val file = resolveExtractedFile(context, project, entry.path)
+
+        if (file == null || !file.exists() || !file.isFile) {
+            return@withContext ExplorerPreview.Binary(
+                name = entry.name,
+                path = entry.path,
+                sizeBytes = entry.sizeBytes,
+                message = "File could not be extracted from the archive."
+            )
+        }
+
+        val actualSize = file.length()
+        if (isImageFile(lower)) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            runCatching { BitmapFactory.decodeFile(file.absolutePath, bounds) }
+            return@withContext ExplorerPreview.Image(
+                name = entry.name,
+                path = entry.path,
+                sizeBytes = actualSize,
+                filePath = file.absolutePath,
+                widthPx = bounds.outWidth.coerceAtLeast(0),
+                heightPx = bounds.outHeight.coerceAtLeast(0)
+            )
+        }
+
+        if (isTextOrCodeFile(lower) || looksLikeText(file)) {
+            return@withContext try {
+                val truncated = actualSize > MAX_PREVIEW_BYTES
+                val bytes = FileInputStream(file).use { input ->
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(8192)
+                    var n: Int
+                    while (input.read(buf).also { n = it } != -1 && out.size() < MAX_PREVIEW_BYTES) {
+                        val toWrite = minOf(n, MAX_PREVIEW_BYTES - out.size())
+                        out.write(buf, 0, toWrite)
                     }
+                    out.toByteArray()
                 }
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    ZipInputStream(input.buffered()).use { zis ->
-                        var entry = zis.nextEntry
-                        while (entry != null) {
-                            val normalized = entry.name.replace('\\', '/').trimStart('/')
-                            if (normalized == entryPath && !entry.isDirectory) {
-                                val out = ByteArrayOutputStream()
-                                val buf = ByteArray(4096)
-                                var read: Int
-                                while (zis.read(buf).also { read = it } != -1 && out.size() < MAX_PREVIEW_BYTES) {
-                                    out.write(buf, 0, read)
-                                }
-                                return@withContext out.toByteArray().toString(Charsets.UTF_8)
-                            }
-                            zis.closeEntry()
-                            entry = zis.nextEntry
-                        }
-                    }
-                }
-                "File content unavailable."
+                val text = bytes.toString(Charsets.UTF_8)
+                val lineCount = if (text.isEmpty()) 0 else text.count { it == '\n' } + 1
+                ExplorerPreview.Code(
+                    name = entry.name,
+                    path = entry.path,
+                    sizeBytes = actualSize,
+                    content = text,
+                    lineCount = lineCount,
+                    truncated = truncated
+                )
             } catch (e: Exception) {
-                "Error reading entry: ${e.localizedMessage}"
+                ExplorerPreview.Binary(
+                    name = entry.name,
+                    path = entry.path,
+                    sizeBytes = actualSize,
+                    message = "Unable to read text: ${e.localizedMessage}"
+                )
             }
         }
+
+        ExplorerPreview.Binary(
+            name = entry.name,
+            path = entry.path,
+            sizeBytes = actualSize,
+            message = "Binary file (${ApkShareHelper.formatFileSize(actualSize)}). Preview is supported for code, text, and images."
+        )
+    }
+
+    private fun resolveExtractedFile(context: Context, project: InspectedProject, entryPath: String): File? {
+        val cleanRel = entryPath.replace('\\', '/').trimStart('/')
+        if (cleanRel.isBlank() || cleanRel.contains("..")) return null
+
+        // 1. Check extracted project directory
+        project.extractedDirPath?.let { dirPath ->
+            val root = File(dirPath)
+            val candidate = File(root, cleanRel)
+            if (candidate.canonicalPath.startsWith(root.canonicalPath + File.separator) && candidate.exists()) {
+                return candidate
+            }
+        }
+
+        // 2. Fallback: extract just this entry from cached ZIP into temp preview folder
+        val cachedZip = File(context.cacheDir, "current_project.zip")
+        if (cachedZip.exists() && cachedZip.length() > 0L) {
+            val tempDir = File(context.cacheDir, "entry_preview").apply { mkdirs() }
+            val outFile = File(tempDir, cleanRel.substringAfterLast('/'))
+            runCatching {
+                ZipInputStream(FileInputStream(cachedZip).buffered()).use { zis ->
+                    var ze = zis.nextEntry
+                    while (ze != null) {
+                        val norm = ze.name.replace('\\', '/').trimStart('/')
+                        if (!ze.isDirectory && norm == cleanRel) {
+                            FileOutputStream(outFile).use { fos -> zis.copyTo(fos) }
+                            return outFile
+                        }
+                        zis.closeEntry()
+                        ze = zis.nextEntry
+                    }
+                }
+            }
+        }
+
+        // 3. Fallback: single HTML URI
+        if (project.sourceType == ProjectSourceType.HTML_FILE) {
+            project.previewEntryPath?.let { path ->
+                val f = File(path)
+                if (f.exists()) return f
+            }
+        }
+        return null
+    }
+
+    private fun normalizeZipPath(raw: String): String {
+        var p = raw.replace('\\', '/').trimStart('/')
+        while (p.startsWith("./")) {
+            p = p.removePrefix("./")
+        }
+        return p.trimStart('/')
+    }
+
+    fun isImageFile(lowerName: String): Boolean {
+        return lowerName.endsWith(".png") ||
+            lowerName.endsWith(".jpg") ||
+            lowerName.endsWith(".jpeg") ||
+            lowerName.endsWith(".webp") ||
+            lowerName.endsWith(".gif") ||
+            lowerName.endsWith(".bmp") ||
+            lowerName.endsWith(".ico")
+    }
+
+    fun isTextOrCodeFile(lowerName: String): Boolean {
+        return lowerName.endsWith(".html") ||
+            lowerName.endsWith(".htm") ||
+            lowerName.endsWith(".css") ||
+            lowerName.endsWith(".scss") ||
+            lowerName.endsWith(".js") ||
+            lowerName.endsWith(".mjs") ||
+            lowerName.endsWith(".jsx") ||
+            lowerName.endsWith(".ts") ||
+            lowerName.endsWith(".tsx") ||
+            lowerName.endsWith(".json") ||
+            lowerName.endsWith(".xml") ||
+            lowerName.endsWith(".svg") ||
+            lowerName.endsWith(".kt") ||
+            lowerName.endsWith(".kts") ||
+            lowerName.endsWith(".java") ||
+            lowerName.endsWith(".gradle") ||
+            lowerName.endsWith(".properties") ||
+            lowerName.endsWith(".pro") ||
+            lowerName.endsWith(".yml") ||
+            lowerName.endsWith(".yaml") ||
+            lowerName.endsWith(".toml") ||
+            lowerName.endsWith(".md") ||
+            lowerName.endsWith(".txt") ||
+            lowerName.endsWith(".csv") ||
+            lowerName.endsWith(".dart") ||
+            lowerName.endsWith(".py") ||
+            lowerName.endsWith(".sh") ||
+            lowerName.endsWith(".bat") ||
+            lowerName.endsWith(".env") ||
+            lowerName.endsWith(".gitignore") ||
+            lowerName.endsWith(".webmanifest")
+    }
+
+    private fun looksLikeText(file: File): Boolean {
+        return runCatching {
+            val sample = ByteArray(512)
+            val read = FileInputStream(file).use { it.read(sample) }
+            if (read <= 0) return@runCatching true
+            var nullCount = 0
+            for (i in 0 until read) {
+                if (sample[i].toInt() == 0) nullCount++
+            }
+            nullCount == 0
+        }.getOrDefault(false)
+    }
 
     private fun extractDataUriIcon(context: Context, html: String): String? {
         return try {
@@ -437,7 +666,10 @@ object ProjectInspector {
     }
 
     private fun scoreLogoCandidate(lowerPath: String): Int {
-        val isImage = lowerPath.endsWith(".png") || lowerPath.endsWith(".webp") || lowerPath.endsWith(".jpg")
+        val isImage = lowerPath.endsWith(".png") ||
+            lowerPath.endsWith(".webp") ||
+            lowerPath.endsWith(".jpg") ||
+            lowerPath.endsWith(".jpeg")
         if (!isImage) return 0
         return when {
             lowerPath.contains("xxxhdpi") && lowerPath.contains("ic_launcher") && !lowerPath.contains("background") -> 100
@@ -447,27 +679,12 @@ object ProjectInspector {
             lowerPath.contains("ic_launcher") && !lowerPath.contains("background") -> 85
             lowerPath.contains("playstore-icon") || lowerPath.contains("app_icon") -> 80
             lowerPath.contains("apple-touch-icon") || lowerPath.contains("icon-512") || lowerPath.contains("icon-192") -> 75
-            lowerPath.endsWith("/logo.png") || lowerPath.endsWith("logo.png") -> 70
-            lowerPath.endsWith("/icon.png") || lowerPath.endsWith("icon.png") -> 65
+            lowerPath.endsWith("/logo.png") || lowerPath.endsWith("logo.png") ||
+                lowerPath.endsWith("/logo.jpg") || lowerPath.endsWith("logo.jpg") -> 70
+            lowerPath.endsWith("/icon.png") || lowerPath.endsWith("icon.png") ||
+                lowerPath.endsWith("/icon.jpg") || lowerPath.endsWith("icon.jpg") -> 65
             lowerPath.contains("favicon") -> 50
             else -> 0
         }
-    }
-
-    private fun isWebAsset(lowerPath: String): Boolean {
-        return lowerPath.endsWith(".html") ||
-            lowerPath.endsWith(".htm") ||
-            lowerPath.endsWith(".css") ||
-            lowerPath.endsWith(".js") ||
-            lowerPath.endsWith(".mjs") ||
-            lowerPath.endsWith(".json") ||
-            lowerPath.endsWith(".svg") ||
-            lowerPath.endsWith(".png") ||
-            lowerPath.endsWith(".jpg") ||
-            lowerPath.endsWith(".jpeg") ||
-            lowerPath.endsWith(".webp") ||
-            lowerPath.endsWith(".gif") ||
-            lowerPath.endsWith(".woff") ||
-            lowerPath.endsWith(".woff2")
     }
 }

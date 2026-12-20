@@ -32,8 +32,9 @@ object ApkShareHelper {
 
         // Check ZIP magic bytes (PK\x03\x04)
         val header = ByteArray(4)
-        FileInputStream(file).use { it.read(header) }
-        val isZipHeader = header[0] == 0x50.toByte() &&
+        val readCount = FileInputStream(file).use { it.read(header) }
+        val isZipHeader = readCount == 4 &&
+            header[0] == 0x50.toByte() &&
             header[1] == 0x4B.toByte() &&
             header[2] == 0x03.toByte() &&
             header[3] == 0x04.toByte()

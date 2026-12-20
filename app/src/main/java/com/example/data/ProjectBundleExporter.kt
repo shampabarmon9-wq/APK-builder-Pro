@@ -6,125 +6,13 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.MultipartBody
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.asRequestBody
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 object ProjectBundleExporter {
-
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(180, TimeUnit.SECONDS)
-        .writeTimeout(120, TimeUnit.SECONDS)
-        .build()
-
-    suspend fun uploadToBuildServer(
-        context: Context,
-        serverUrl: String,
-        project: InspectedProject,
-        config: ProjectConfig,
-        onLog: (String) -> Unit,
-        onProgress: (Float, String) -> Unit
-    ): Result<File> = withContext(Dispatchers.IO) {
-        val cleanUrl = serverUrl.trim().trimEnd('/')
-        if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
-            return@withContext Result.failure(
-                IllegalArgumentException("Enter a valid Build Server URL starting with http:// or https://")
-            )
-        }
-
-        try {
-            onProgress(0.12f, "Preparing project archive...")
-            val payloadFile = preparePayloadFile(context, project, config)
-                ?: return@withContext Result.failure(
-                    IllegalStateException("Could not prepare project file for upload.")
-                )
-
-            onLog("> Payload prepared: ${payloadFile.name} (${ApkShareHelper.formatFileSize(payloadFile.length())})")
-            onLog("> Connecting to build server: $cleanUrl/build")
-            onProgress(0.28f, "Uploading project to remote compiler...")
-
-            val multipartBuilder = MultipartBody.Builder()
-                .setType(MultipartBody.FORM)
-                .addFormDataPart("appName", config.appName.trim())
-                .addFormDataPart("packageName", config.packageName.trim())
-                .addFormDataPart("versionName", config.versionName.trim().ifBlank { "1.0.0" })
-                .addFormDataPart("versionCode", config.versionCode.trim().ifBlank { "1" })
-                .addFormDataPart("isWebViewWrap", config.isWebViewWrap.toString())
-                .addFormDataPart("enableJavaScript", config.enableJavaScript.toString())
-                .addFormDataPart("enableDomStorage", config.enableDomStorage.toString())
-                .addFormDataPart("fullScreen", config.fullScreen.toString())
-                .addFormDataPart(
-                    "project",
-                    payloadFile.name,
-                    payloadFile.asRequestBody("application/zip".toMediaType())
-                )
-
-            project.linkedRepo?.let { repo ->
-                multipartBuilder.addFormDataPart("githubRepo", repo.fullName)
-                multipartBuilder.addFormDataPart("githubBranch", repo.defaultBranch)
-            }
-
-            prepareLogoPng(context, config)?.let { logoFile ->
-                multipartBuilder.addFormDataPart(
-                    "logo",
-                    "app_logo.png",
-                    logoFile.asRequestBody("image/png".toMediaType())
-                )
-            }
-
-            val req = Request.Builder()
-                .url("$cleanUrl/build")
-                .post(multipartBuilder.build())
-                .build()
-
-            onProgress(0.52f, "Compiling & signing APK on server...")
-            onLog("> Waiting for remote Gradle build & apksigner response...")
-
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    val bodyText = resp.body?.string().orEmpty().take(300)
-                    return@withContext Result.failure(
-                        Exception("Build server returned HTTP ${resp.code}: $bodyText")
-                    )
-                }
-
-                onProgress(0.84f, "Downloading compiled APK...")
-                val safeName = config.appName.trim().replace(Regex("[^a-zA-Z0-9_-]"), "_")
-                    .ifBlank { "app" }
-                val apksDir = File(context.cacheDir, "apks").apply { mkdirs() }
-                val outApk = File(apksDir, "${safeName}-release.apk")
-                resp.body?.byteStream()?.use { input ->
-                    FileOutputStream(outApk).use { output ->
-                        input.copyTo(output)
-                    }
-                }
-
-                onProgress(0.95f, "Verifying APK signature & manifest...")
-                val check = ApkShareHelper.verifyApkFile(context, outApk)
-                if (!check.isValidApk) {
-                    onLog("> ERROR: Server returned invalid APK: ${check.errorMessage}")
-                    return@withContext Result.failure(
-                        Exception("Invalid APK received from server: ${check.errorMessage}")
-                    )
-                }
-
-                onProgress(1f, "Signed APK verified & ready!")
-                onLog("> Verified package: ${check.parsedPackageName} v${check.parsedVersionName}")
-                Result.success(outApk)
-            }
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
 
     suspend fun buildProjectFilesMap(
         context: Context,

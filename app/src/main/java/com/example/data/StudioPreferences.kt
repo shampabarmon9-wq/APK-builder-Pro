@@ -16,7 +16,6 @@ data class StudioSettings(
     val isDarkMode: Boolean = true,
     val githubUsername: String = "",
     val githubToken: String = "",
-    val buildServerUrl: String = "",
     val defaultPackagePrefix: String = "com.appstudio"
 )
 
@@ -26,7 +25,6 @@ class StudioPreferences(private val context: Context) {
         val DARK_MODE = booleanPreferencesKey("dark_mode")
         val GITHUB_USERNAME = stringPreferencesKey("github_username")
         val GITHUB_TOKEN = stringPreferencesKey("github_token")
-        val BUILD_SERVER_URL = stringPreferencesKey("build_server_url")
         val DEFAULT_PACKAGE_PREFIX = stringPreferencesKey("default_package_prefix")
     }
 
@@ -35,7 +33,6 @@ class StudioPreferences(private val context: Context) {
             isDarkMode = prefs[Keys.DARK_MODE] ?: true,
             githubUsername = prefs[Keys.GITHUB_USERNAME].orEmpty(),
             githubToken = prefs[Keys.GITHUB_TOKEN].orEmpty(),
-            buildServerUrl = prefs[Keys.BUILD_SERVER_URL].orEmpty(),
             defaultPackagePrefix = prefs[Keys.DEFAULT_PACKAGE_PREFIX] ?: "com.appstudio"
         )
     }
@@ -55,12 +52,6 @@ class StudioPreferences(private val context: Context) {
         context.studioDataStore.edit {
             it.remove(Keys.GITHUB_USERNAME)
             it.remove(Keys.GITHUB_TOKEN)
-        }
-    }
-
-    suspend fun saveBuildServerUrl(url: String) {
-        context.studioDataStore.edit {
-            it[Keys.BUILD_SERVER_URL] = url.trim().trimEnd('/')
         }
     }
 

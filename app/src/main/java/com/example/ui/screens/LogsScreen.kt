@@ -103,7 +103,7 @@ fun LogsScreen(
                         )
                         Text("No Build History Yet", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "Run an On-Device APK build, Custom Build Server job, or Source ZIP export to see live logs here.",
+                            "Run an On-Device APK build or Source ZIP export to see live logs here.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

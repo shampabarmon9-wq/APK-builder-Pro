@@ -6,11 +6,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -28,11 +26,9 @@ fun SettingsScreen(
     settings: StudioSettings,
     onNavigateBack: () -> Unit,
     onToggleDarkMode: (Boolean) -> Unit,
-    onSaveServerUrl: (String) -> Unit,
     onSavePackagePrefix: (String) -> Unit,
     onOpenGitHub: () -> Unit
 ) {
-    var serverUrl by remember(settings.buildServerUrl) { mutableStateOf(settings.buildServerUrl) }
     var pkgPrefix by remember(settings.defaultPackagePrefix) { mutableStateOf(settings.defaultPackagePrefix) }
 
     Scaffold(
@@ -92,52 +88,6 @@ fun SettingsScreen(
                 }
             }
 
-            // Cloud Build Server Configuration
-            StudioCard {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(
-                        Icons.Filled.CloudUpload,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Text("Cloud Build Server", style = MaterialTheme.typography.titleMedium)
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    "Connect your Gradle / Android SDK backend endpoint to compile uploaded ZIP & HTML projects into real signed APKs remotely.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = serverUrl,
-                    onValueChange = { serverUrl = it },
-                    label = { Text("Server Base URL") },
-                    placeholder = { Text("https://your-build-server.com") },
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMono),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("server_url_input")
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Button(
-                    onClick = { onSaveServerUrl(serverUrl) },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("save_server_url_button")
-                ) {
-                    Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Save Build Server URL")
-                }
-            }
-
             // GitHub Shortcut
             StudioCard(onClick = onOpenGitHub) {
                 Row(
@@ -194,7 +144,7 @@ fun SettingsScreen(
                 }
             }
 
-            // Honest APK Parsing Error Guide
+            // On-Device Build Info
             StudioCard(
                 containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.25f),
                 borderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)
@@ -208,12 +158,11 @@ fun SettingsScreen(
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.secondary
                     )
-                    Text("Why APK Parsing Errors Happen", style = MaterialTheme.typography.titleSmall)
+                    Text("On-Device APK Engine", style = MaterialTheme.typography.titleSmall)
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    "HTML files, Web ZIPs, and GitHub web repositories are compiled directly on this device into real, 4-byte zipaligned, v1+v2 signed Android APKs—no GitHub token or server needed.\n\n" +
-                        "Only pure Kotlin/Java Gradle source ZIPs require an optional Custom Build Server URL above.",
+                    "HTML files, Web ZIPs, hybrid Android+Web ZIPs, and GitHub web repositories are extracted and compiled directly on this phone into real, 4-byte zipaligned, v1+v2 signed Android APKs—no server URL or GitHub token required.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

@@ -168,7 +168,7 @@ class MainActivity : ComponentActivity() {
                                 BuildScreen(
                                     uiState = uiState,
                                     onNavigateBack = { navController.popBackStack() },
-                                    onOpenSettings = { navController.navigate(SettingsRoute) },
+                                    onOpenExplorer = { navigateTop(ExplorerRoute) },
                                     onSwitchToExportBundle = {
                                         viewModel.selectEngineMode(BuildEngineMode.EXPORT_BUNDLE)
                                         viewModel.startBuild {
@@ -216,7 +216,6 @@ class MainActivity : ComponentActivity() {
                                     settings = settings,
                                     onNavigateBack = { navController.popBackStack() },
                                     onToggleDarkMode = { viewModel.setDarkMode(it) },
-                                    onSaveServerUrl = { viewModel.saveBuildServerUrl(it) },
                                     onSavePackagePrefix = { viewModel.savePackagePrefix(it) },
                                     onOpenGitHub = { navigateTop(GitHubRoute) }
                                 )
