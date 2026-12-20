@@ -126,6 +126,22 @@ object OnDeviceApkBuilder {
                 )
             }
 
+            val entryBytes = bundlePlan.files[bundlePlan.entryFile]
+            if (isUnbuiltModuleHtml(entryBytes)) {
+                return@withContext Result.failure(
+                    IllegalStateException(
+                        "This ZIP contains unbuilt React/TypeScript/JSX source (${bundlePlan.entryFile}) with no compiled dist/ or build/ folder. Android WebView cannot run raw .tsx/.ts/.jsx files directly—run 'npm run build' first and upload the built output ZIP."
+                    )
+                )
+            }
+            if (isUnbuiltCraHtml(entryBytes)) {
+                return@withContext Result.failure(
+                    IllegalStateException(
+                        "This ZIP contains an unbuilt Create React App template (${bundlePlan.entryFile} with %PUBLIC_URL%) and no compiled build/ folder. Upload the compiled build/ output ZIP."
+                    )
+                )
+            }
+
             onLog("> Step 3/6: Web root '${bundlePlan.webRootLabel}' • Entry: ${bundlePlan.entryFile} (${bundlePlan.files.size} bundled files)")
             onProgress(0.36f, "Patching AndroidManifest.xml & resources...")
 
@@ -403,6 +419,11 @@ object OnDeviceApkBuilder {
         return UNBUILT_SCRIPT_REGEX.containsMatchIn(bytes.toString(Charsets.UTF_8))
     }
 
+    private fun isUnbuiltCraHtml(bytes: ByteArray?): Boolean {
+        if (bytes == null || bytes.isEmpty() || bytes.size > 128 * 1024) return false
+        return bytes.toString(Charsets.UTF_8).contains("%PUBLIC_URL%")
+    }
+
     private fun shouldSkipPath(lower: String): Boolean {
         return lower.startsWith("__macosx/") ||
             lower.startsWith(".git/") ||
@@ -452,6 +473,7 @@ object OnDeviceApkBuilder {
             "assets/www/",
             "assets/",
             "dist/",
+            "build/web/",
             "build/",
             "public/",
             "www/",
@@ -471,7 +493,7 @@ object OnDeviceApkBuilder {
             } ?: subFiles.keys.firstOrNull {
                 isHtmlExt(it.lowercase())
             }
-            if (subIndex != null && !isUnbuiltModuleHtml(subFiles[subIndex])) {
+            if (subIndex != null && !isUnbuiltModuleHtml(subFiles[subIndex]) && !isUnbuiltCraHtml(subFiles[subIndex])) {
                 return WebBundlePlan(
                     webRootLabel = prefix.trimEnd('/'),
                     entryFile = subIndex,
@@ -491,7 +513,11 @@ object OnDeviceApkBuilder {
 
         val allHtml = stripped.keys.filter {
             val l = it.lowercase()
-            isHtmlExt(l) && !l.contains("/build/")
+            isHtmlExt(l) &&
+                !l.contains("/build/intermediates/") &&
+                !l.contains("/build/generated/") &&
+                !l.contains("/build/outputs/") &&
+                !l.contains("/build/tmp/")
         }
         if (allHtml.isEmpty()) return null
 

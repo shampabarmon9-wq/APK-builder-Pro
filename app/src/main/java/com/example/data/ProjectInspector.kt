@@ -313,7 +313,12 @@ object ProjectInspector {
                     if ((lower.endsWith("build.gradle") || lower.endsWith("build.gradle.kts")) && !lower.contains("/build/")) hasGradle = true
                 }
 
-                if (isHtmlFile && !lower.contains("/node_modules/") && !lower.contains("/build/")) {
+                val isGradleBuildArtifact = lower.contains("/build/intermediates/") ||
+                    lower.contains("/build/generated/") ||
+                    lower.contains("/build/outputs/") ||
+                    lower.contains("/build/tmp/") ||
+                    lower.contains("/build/reports/")
+                if (isHtmlFile && !lower.contains("/node_modules/") && !isGradleBuildArtifact) {
                     hasAnyHtml = true
                     if (fileReady) {
                         previewHtmlCandidates.add(targetFile)
@@ -416,24 +421,51 @@ object ProjectInspector {
             else -> ProjectSourceType.UNKNOWN
         }
 
-        val bestPreviewHtml = previewHtmlCandidates.minWithOrNull(
+        val unbuiltTsxRegex = Regex(
+            """src\s*=\s*["'][^"']*\.(?:tsx?|jsx)(?:\?[^"']*)?["']""",
+            RegexOption.IGNORE_CASE
+        )
+        fun readSmallHtml(file: File): String = if (file.length() <= 128 * 1024) {
+            runCatching { file.readText(Charsets.UTF_8) }.getOrDefault("")
+        } else ""
+        fun isUnbuiltSourceHtml(text: String): Boolean =
+            unbuiltTsxRegex.containsMatchIn(text) || text.contains("%PUBLIC_URL%")
+
+        val bestPreviewFile = previewHtmlCandidates.minWithOrNull(
             compareBy<File>(
-                { candidate ->
-                    val text = if (candidate.length() <= 128 * 1024) {
-                        runCatching { candidate.readText(Charsets.UTF_8) }.getOrDefault("")
-                    } else ""
-                    // Unbuilt Vite/React/TS source HTML (references .ts/.tsx/.jsx) causes a white screen!
-                    Regex("""src\s*=\s*["'][^"']*\.(?:tsx?|jsx)(?:\?[^"']*)?["']""", RegexOption.IGNORE_CASE)
-                        .containsMatchIn(text)
-                },
+                { candidate -> isUnbuiltSourceHtml(readSmallHtml(candidate)) },
                 {
                     val n = it.name.lowercase()
                     n != "index.html" && n != "index.htm" && n != "index.xhtml"
                 },
+                { candidate ->
+                    val norm = candidate.absolutePath.replace('\\', '/').lowercase()
+                    when {
+                        norm.contains("/dist/") || norm.contains("/build/web/") ||
+                            norm.contains("/build/") || norm.contains("/www/") ||
+                            norm.contains("/out/") || norm.contains("/assets/www/") ||
+                            norm.contains("/docs/") || norm.contains("/site/") -> 0
+                        norm.contains("/public/") -> 2
+                        else -> 1
+                    }
+                },
                 { it.absolutePath.count { ch -> ch == '/' } },
                 { it.absolutePath.length }
             )
-        )?.absolutePath
+        )
+        val bestPreviewHtml = bestPreviewFile?.absolutePath
+
+        if (bestPreviewFile != null) {
+            val htmlText = readSmallHtml(bestPreviewFile)
+            when {
+                unbuiltTsxRegex.containsMatchIn(htmlText) -> warnings.add(
+                    "Detected unbuilt React/TypeScript/JSX source (${bestPreviewFile.name}) with no compiled dist/ or build/ folder. Run 'npm run build' and upload the built output ZIP for Live Preview & APK."
+                )
+                htmlText.contains("%PUBLIC_URL%") -> warnings.add(
+                    "Detected unbuilt Create React App template (${bestPreviewFile.name}) with %PUBLIC_URL% placeholders and no build/ folder. Upload the compiled build/ folder ZIP."
+                )
+            }
+        }
 
         if (sourceType == ProjectSourceType.UNKNOWN) {
             warnings.add("Could not detect AndroidManifest.xml, build.gradle, or any HTML file inside this ZIP.")
