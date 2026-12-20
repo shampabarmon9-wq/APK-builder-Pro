@@ -418,9 +418,17 @@ object ProjectInspector {
 
         val bestPreviewHtml = previewHtmlCandidates.minWithOrNull(
             compareBy<File>(
+                { candidate ->
+                    val text = if (candidate.length() <= 128 * 1024) {
+                        runCatching { candidate.readText(Charsets.UTF_8) }.getOrDefault("")
+                    } else ""
+                    // Unbuilt Vite/React/TS source HTML (references .ts/.tsx/.jsx) causes a white screen!
+                    Regex("""src\s*=\s*["'][^"']*\.(?:tsx?|jsx)(?:\?[^"']*)?["']""", RegexOption.IGNORE_CASE)
+                        .containsMatchIn(text)
+                },
                 {
                     val n = it.name.lowercase()
-                    n != "index.html" && n != "index.htm"
+                    n != "index.html" && n != "index.htm" && n != "index.xhtml"
                 },
                 { it.absolutePath.count { ch -> ch == '/' } },
                 { it.absolutePath.length }

@@ -393,6 +393,16 @@ object OnDeviceApkBuilder {
         return lower.endsWith(".html") || lower.endsWith(".htm") || lower.endsWith(".xhtml")
     }
 
+    private val UNBUILT_SCRIPT_REGEX = Regex(
+        """src\s*=\s*["'][^"']*\.(?:tsx?|jsx)(?:\?[^"']*)?["']""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun isUnbuiltModuleHtml(bytes: ByteArray?): Boolean {
+        if (bytes == null || bytes.isEmpty() || bytes.size > 128 * 1024) return false
+        return UNBUILT_SCRIPT_REGEX.containsMatchIn(bytes.toString(Charsets.UTF_8))
+    }
+
     private fun shouldSkipPath(lower: String): Boolean {
         return lower.startsWith("__macosx/") ||
             lower.startsWith(".git/") ||
@@ -426,7 +436,8 @@ object OnDeviceApkBuilder {
                 it.equals("index.htm", ignoreCase = true) ||
                 it.equals("index.xhtml", ignoreCase = true)
         }
-        if (rootIndex != null) {
+        val rootIsUnbuiltSource = rootIndex != null && isUnbuiltModuleHtml(stripped[rootIndex])
+        if (rootIndex != null && !rootIsUnbuiltSource) {
             val cleaned = filterOutGradleBoilerplate(stripped)
             return WebBundlePlan(
                 webRootLabel = "/",
@@ -460,13 +471,22 @@ object OnDeviceApkBuilder {
             } ?: subFiles.keys.firstOrNull {
                 isHtmlExt(it.lowercase())
             }
-            if (subIndex != null) {
+            if (subIndex != null && !isUnbuiltModuleHtml(subFiles[subIndex])) {
                 return WebBundlePlan(
                     webRootLabel = prefix.trimEnd('/'),
                     entryFile = subIndex,
                     files = subFiles
                 )
             }
+        }
+
+        if (rootIndex != null) {
+            val cleaned = filterOutGradleBoilerplate(stripped)
+            return WebBundlePlan(
+                webRootLabel = "/",
+                entryFile = rootIndex,
+                files = cleaned.ifEmpty { stripped }
+            )
         }
 
         val allHtml = stripped.keys.filter {

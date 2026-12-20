@@ -161,4 +161,20 @@ class OnDeviceApkBuilderTest {
         org.junit.Assert.assertEquals("index.xhtml", plan.entryFile)
         org.junit.Assert.assertTrue(plan.files.containsKey("css/main.css"))
     }
+
+    @Test
+    fun prefersDistOverUnbuiltViteSourceIndex() {
+        val plan = com.example.builder.OnDeviceApkBuilder.selectWebRootAndFiles(
+            mapOf(
+                "tap-arrows/index.html" to """<html><body><script type="module" src="/src/main.tsx"></script></body></html>""".toByteArray(),
+                "tap-arrows/src/main.tsx" to "console.log('tsx')".toByteArray(),
+                "tap-arrows/dist/index.html" to """<html><body><script type="module" src="./assets/index.js"></script></body></html>""".toByteArray(),
+                "tap-arrows/dist/assets/index.js" to "console.log('built')".toByteArray()
+            )
+        )
+        org.junit.Assert.assertNotNull(plan)
+        org.junit.Assert.assertEquals("dist", plan!!.webRootLabel)
+        org.junit.Assert.assertEquals("index.html", plan.entryFile)
+        org.junit.Assert.assertTrue(plan.files.containsKey("assets/index.js"))
+    }
 }
