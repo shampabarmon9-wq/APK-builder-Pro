@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">APK Builder Pro</string>
+    <string name="upload_html_title">Upload HTML File</string>
+    <string name="upload_zip_title">Upload ZIP Project</string>
+    <string name="connect_github">Connect GitHub</string>
+    <string name="convert_to_apk">Convert to APK</string>
+    <string name="build_android_app">Build Android App</string>
+    <string name="save_settings">Save Settings</string>
+    <string name="share_apk">Share APK</string>
+    <string name="install_apk">Install APK</string>
+</resources>

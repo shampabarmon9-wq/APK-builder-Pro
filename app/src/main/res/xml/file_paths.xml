@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="shared_apks" path="apks/" />
+    <cache-path name="exported_bundles" path="bundles/" />
+    <cache-path name="extracted_logos" path="logos/" />
+    <files-path name="saved_builds" path="builds/" />
+</paths>
